@@ -1901,7 +1901,7 @@ app.post("/api/internal/reminders/dispatch", async (req, res) => {
       try {
         await webpush.sendNotification(item.subscription, payload, {
           TTL: 86400,
-          urgency: item.priority === "high" ? "high" : "normal"
+          urgency: "high"
         });
         sent++;
       } catch (error) {
