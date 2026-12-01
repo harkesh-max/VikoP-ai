@@ -42,6 +42,8 @@ export default function Reminders({ token, onClose }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const headers = {
     "Content-Type": "application/json",
@@ -249,9 +251,10 @@ export default function Reminders({ token, onClose }) {
   }
 
   async function deleteReminder(id) {
-    if (!window.confirm("Delete this reminder permanently?")) return;
-
     try {
+      setDeleting(true);
+      setError("");
+
       const response = await fetch(`${API}/reminders/${id}`, {
         method: "DELETE",
         headers
@@ -260,10 +263,13 @@ export default function Reminders({ token, onClose }) {
 
       if (!response.ok) throw new Error(data.error || "Delete failed.");
 
+      setDeleteTarget(null);
       setMessage("Reminder deleted.");
       await loadData();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -440,13 +446,49 @@ export default function Reminders({ token, onClose }) {
                       <button onClick={() => changeStatus(item, "completed")}>✓ Complete</button> :
                       <button onClick={() => changeStatus(item, "pending")}>↺ Reopen</button>}
                     <button onClick={() => editReminder(item)}>✎ Edit</button>
-                    <button className="delete" onClick={() => deleteReminder(item.id)}>Delete</button>
+                    <button className="delete" onClick={() => setDeleteTarget(item)}>Delete</button>
                   </div>}
                 </article>
               ))}
             </div>
           )}
       </section>
+
+      {deleteTarget && (
+        <div className="vikop-delete-overlay"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget && !deleting) setDeleteTarget(null);
+          }}>
+          <section className="vikop-delete-modal"
+            role="dialog" aria-modal="true" aria-labelledby="vikop-delete-title">
+            <div className="vikop-delete-icon">⌫</div>
+            <span className="vikop-delete-eyebrow">VIKOP AI · CONFIRMATION</span>
+            <h2 id="vikop-delete-title">Delete Reminder?</h2>
+            <p className="vikop-delete-description">
+              Are you sure you want to permanently delete this reminder?
+              This action cannot be undone.
+            </p>
+            <div className="vikop-delete-item">
+              <span>REMINDER</span>
+              <strong>{deleteTarget.title}</strong>
+              <small>{labels[deleteTarget.type]} · {deleteTarget.priority} priority</small>
+            </div>
+            <div className="vikop-delete-actions">
+              <button type="button" className="vikop-delete-cancel"
+                disabled={deleting} onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </button>
+              <button type="button" className="vikop-delete-confirm"
+                disabled={deleting}
+                onClick={() => deleteReminder(deleteTarget.id)}>
+                {deleting ? "Deleting..." : "Delete Reminder"}
+              </button>
+            </div>
+            <small className="vikop-delete-note">This reminder will be permanently removed.</small>
+          </section>
+        </div>
+      )}
+
     </main>
   );
 }

@@ -3363,3 +3363,132 @@ body:has(.business-dashboard),
     border-radius: 19px !important;
   }
 }
+
+
+/* VikoP Premium Reminder Delete Confirmation */
+.vikop-delete-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(3, 8, 18, .78);
+  backdrop-filter: blur(9px);
+  -webkit-backdrop-filter: blur(9px);
+  animation: vikopDeleteFade .2s ease-out;
+}
+.vikop-delete-modal {
+  width: 100%;
+  max-width: 410px;
+  padding: 28px;
+  border: 1px solid #344b68;
+  border-radius: 22px;
+  background: linear-gradient(155deg, #192b43, #0d1728 75%);
+  box-shadow: 0 25px 80px rgba(0,0,0,.55);
+  text-align: center;
+  animation: vikopDeleteEnter .22s ease-out;
+}
+.vikop-delete-icon {
+  width: 66px;
+  height: 66px;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 17px;
+  border: 1px solid rgba(255,110,110,.25);
+  border-radius: 20px;
+  background: rgba(220,65,75,.13);
+  color: #ff8585;
+  font-size: 35px;
+}
+.vikop-delete-eyebrow {
+  color: #65d6d0;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 2px;
+}
+.vikop-delete-modal h2 {
+  margin: 10px 0 8px;
+  color: #fff;
+  font-size: 23px;
+}
+.vikop-delete-description {
+  margin: 0 auto 20px;
+  max-width: 310px;
+  color: #aabbd0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.vikop-delete-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 15px;
+  border: 1px solid #30445e;
+  border-radius: 13px;
+  background: rgba(8,19,34,.7);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.vikop-delete-item span {
+  color: #67d4d1;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+}
+.vikop-delete-item strong {
+  color: #fff;
+  font-size: 15px;
+}
+.vikop-delete-item small {
+  color: #9eafc6;
+  font-size: 11px;
+}
+.vikop-delete-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 21px;
+}
+.vikop-delete-actions button {
+  flex: 1;
+  min-width: 0;
+  min-height: 45px;
+  padding: 11px 8px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.vikop-delete-cancel {
+  border: 1px solid #405570;
+  background: #1b2d44;
+  color: #e1ebf8;
+}
+.vikop-delete-confirm {
+  border: 1px solid #ed626b;
+  background: linear-gradient(110deg,#b93443,#e45159);
+  color: white;
+}
+.vikop-delete-actions button:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+.vikop-delete-note {
+  display: block;
+  margin-top: 15px;
+  color: #8194ad;
+  font-size: 10px;
+}
+@keyframes vikopDeleteFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes vikopDeleteEnter {
+  from { opacity: 0; transform: translateY(12px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media(max-width:480px) {
+  .vikop-delete-modal { padding: 23px 18px; border-radius: 19px; }
+  .vikop-delete-actions button { font-size: 11px; }
+}
