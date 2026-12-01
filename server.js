@@ -1890,8 +1890,10 @@ app.post("/api/internal/reminders/dispatch", async (req, res) => {
       }
 
       const payload = JSON.stringify({
-        title: "VikoP AI — Reminder due",
-        body: [item.title, item.description].filter(Boolean).join(" — ").slice(0, 240),
+        title: item.title || "VikoP Reminder",
+        body: item.description || "Your reminder is due.",
+        reminderType: item.type,
+        priority: item.priority || "medium",
         reminderId: item.reminder_id,
         url: "/"
       });

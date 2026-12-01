@@ -129,13 +129,49 @@ useEffect(() => {
 
       if ("Notification" in window && Notification.permission === "granted") {
         for (const item of fresh) {
+          const details = [
+            item.description || "Your reminder is due.",
+            item.type ? `Type: ${String(item.type).replaceAll("_", " ")}` : "",
+            item.priority ? `Priority: ${String(item.priority).toUpperCase()}` : ""
+          ].filter(Boolean);
+
+          const options = {
+            body: details.join(" • ").slice(0, 240),
+            tag: `vikop-reminder-${item.id}`,
+            renotify: false,
+            vibrate: [200, 100, 200, 100, 300],
+            icon: "/favicon.svg",
+            badge: "/favicon.svg",
+            actions: [
+              { action: "open", title: "Open VikoP" }
+            ],
+            data: { url: "/", reminderId: item.id }
+          };
+
+          const notificationTitle = item.title || "VikoP Reminder";
+          const fallbackOptions = {
+            body: options.body,
+            tag: options.tag,
+            icon: options.icon
+          };
+
           try {
-            new Notification("VikoP AI — Reminder due", {
-              body: item.title,
-              tag: `vikop-reminder-${item.id}`
-            });
+            const registration = "serviceWorker" in navigator
+              ? await navigator.serviceWorker.getRegistration()
+              : null;
+
+            if (registration?.active) {
+              await registration.showNotification(notificationTitle, options);
+            } else {
+              new Notification(notificationTitle, fallbackOptions);
+            }
           } catch (error) {
-            console.warn("Reminder notification failed:", error);
+            console.warn("Service worker notification failed:", error);
+            try {
+              new Notification(notificationTitle, fallbackOptions);
+            } catch (fallbackError) {
+              console.warn("Reminder notification failed:", fallbackError);
+            }
           }
         }
       } else if (document.visibilityState === "visible") {
