@@ -3492,3 +3492,37 @@ body:has(.business-dashboard),
   .vikop-delete-modal { padding: 23px 18px; border-radius: 19px; }
   .vikop-delete-actions button { font-size: 11px; }
 }
+
+/* VikoP mobile auth page scrolling fix */
+.auth-panel {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  padding: 24px 16px !important;
+}
+
+.auth-card {
+  flex: 0 0 auto;
+  margin: auto !important;
+}
+
+@media (max-width: 480px) {
+  .auth-panel {
+    height: 100vh;
+    height: 100dvh;
+    padding: 18px 12px !important;
+    align-items: flex-start !important;
+  }
+
+  .auth-card {
+    margin: 0 auto !important;
+    padding: 24px 18px !important;
+  }
+}
