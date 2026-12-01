@@ -41,11 +41,69 @@ export default function Reminders({ token, onClose }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
 
   const headers = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${token}`
   };
+
+  const syncPushNotifications = useCallback(async (askPermission = false) => {
+    if (!("Notification" in window) ||
+        !("serviceWorker" in navigator) ||
+        !("PushManager" in window) ||
+        !window.isSecureContext) {
+      throw new Error("Background push needs a supported browser and secure HTTPS connection.");
+    }
+
+    if (Notification.permission !== "granted") {
+      if (!askPermission) return false;
+
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        throw new Error("Notification permission was not granted. Please allow notifications in Android browser settings.");
+      }
+    }
+
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`
+    };
+
+    const keyResponse = await fetch(`${API}/push/public-key`, { headers: authHeaders });
+    const keyData = await keyResponse.json();
+
+    if (!keyResponse.ok || !keyData.publicKey) {
+      throw new Error(keyData.error || "Push notifications are not configured on the server yet.");
+    }
+
+    const registration = await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+
+    let subscription = await registration.pushManager.getSubscription();
+
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey)
+      });
+    }
+
+    const saveResponse = await fetch(`${API}/push/subscribe`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ subscription: subscription.toJSON() })
+    });
+
+    const saveData = await saveResponse.json();
+
+    if (!saveResponse.ok) {
+      throw new Error(saveData.error || "Could not save this device subscription.");
+    }
+
+    setNotificationsEnabled(true);
+    return true;
+  }, [token]);
 
   const loadData = useCallback(async () => {
     try {
@@ -83,6 +141,15 @@ export default function Reminders({ token, onClose }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if ("Notification" in window && Notification.permission === "granted") {
+      syncPushNotifications(false).catch(err => {
+        setNotificationsEnabled(false);
+        setError(err.message || "Could not restore notification subscription.");
+      });
+    }
+  }, [syncPushNotifications]);
 
   function updateField(key, value) {
     setForm(previous => ({ ...previous, [key]: value }));
@@ -319,52 +386,17 @@ export default function Reminders({ token, onClose }) {
               setError("");
               setMessage("");
               try {
-                if (!("Notification" in window) ||
-                    !("serviceWorker" in navigator) ||
-                    !("PushManager" in window) ||
-                    !window.isSecureContext) {
-                  throw new Error("Background push needs a supported browser and secure HTTPS connection.");
+                const enabled = await syncPushNotifications(true);
+                if (enabled) {
+                  setMessage("Background notifications enabled on this device. Assigned employees must enable notifications on their own devices too.");
                 }
-
-                const permission = await Notification.requestPermission();
-                if (permission !== "granted") {
-                  throw new Error("Notification permission was not granted. Please allow notifications in Android browser settings.");
-                }
-
-                const keyResponse = await fetch(`${API}/push/public-key`, { headers });
-                const keyData = await keyResponse.json();
-                if (!keyResponse.ok || !keyData.publicKey) {
-                  throw new Error(keyData.error || "Push notifications are not configured on the server yet.");
-                }
-
-                const registration = await navigator.serviceWorker.register("/sw.js");
-                await navigator.serviceWorker.ready;
-                let subscription = await registration.pushManager.getSubscription();
-
-                if (!subscription) {
-                  subscription = await registration.pushManager.subscribe({
-                    userVisibleOnly: true,
-                    applicationServerKey: urlBase64ToUint8Array(keyData.publicKey)
-                  });
-                }
-
-                const saveResponse = await fetch(`${API}/push/subscribe`, {
-                  method: "POST",
-                  headers,
-                  body: JSON.stringify({ subscription: subscription.toJSON() })
-                });
-                const saveData = await saveResponse.json();
-                if (!saveResponse.ok) {
-                  throw new Error(saveData.error || "Could not save this device subscription.");
-                }
-
-                setMessage("Background notifications enabled on this device. Assigned employees must enable notifications on their own devices too.");
               } catch (err) {
+                setNotificationsEnabled(false);
                 setError(err.message || "Could not enable background notifications.");
               }
             }}
           >
-            🔔 Enable notifications
+            {notificationsEnabled ? "✓ Notifications Enabled" : "🔔 Enable notifications"}
           </button>
         </div>
 

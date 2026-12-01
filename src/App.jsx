@@ -7,11 +7,16 @@ import "./App.css";
 import BusinessDashboard from "./BusinessDashboard.jsx";
 import Reminders from "./Reminders.jsx";
 import AuthPanel from "./AuthPanel.jsx";
+import UpgradePlans from "./UpgradePlans.jsx";
 
 const CURRENT_CHAT_KEY = "vikop-current-chat";
 const BUSINESS_CHAT_KEY = "vikop-business-chat";
 const CHAT_HISTORY_KEY = "vikop-chat-history";
 const BUSINESS_HISTORY_KEY = "vikop-business-history";
+const APP_MODE_KEY = "vikop-app-mode";
+const WORKSPACE_TAB_KEY = "vikop-workspace-tab";
+const ACTIVE_CHAT_ID_KEY = "vikop-active-chat-id";
+const ACTIVE_BUSINESS_CHAT_ID_KEY = "vikop-active-business-chat-id";
 
 function getAccountId(user) {
   const id = user?.id ?? user?.userId ?? user?.email ?? null;
@@ -200,6 +205,8 @@ function logoutBusiness() {
   const [listening, setListening] = useState(false);
   const [appMode, setAppMode] = useState("chat");
   const [showHistory, setShowHistory] = useState(false);
+  const [showAdvancedFeatures, setShowAdvancedFeatures] = useState(false);
+  const [showUpgrade, setShowUpgrade] = useState(false);
   const [showBusinessCRM, setShowBusinessCRM] = useState(false);
 
   const [businessKnowledge, setBusinessKnowledge] = useState("");
@@ -210,6 +217,7 @@ function logoutBusiness() {
   const [leadSearch, setLeadSearch] = useState("");
   const [leadFilter, setLeadFilter] = useState("all");
   const [leadCanAssign, setLeadCanAssign] = useState(false);
+  const [leadCanUpdatePipeline, setLeadCanUpdatePipeline] = useState(false);
   const [leadTeamMembers, setLeadTeamMembers] = useState([]);
   const [leadEditingId, setLeadEditingId] = useState(null);
   const [leadEditForm, setLeadEditForm] = useState({ name: "", contact: "", status: "new" });
@@ -220,9 +228,12 @@ function logoutBusiness() {
 
   const accountStorageReadyRef = useRef(false);
   const accountStorageIdRef = useRef(null);
+  const [accountStorageLoaded, setAccountStorageLoaded] = useState(false);
+  const [loadedAccountId, setLoadedAccountId] = useState(null);
 
   const [activeChatId, setActiveChatId] = useState(null);
   const [activeBusinessChatId, setActiveBusinessChatId] = useState(null);
+
 
 
   async function loadBusinessLeads() {
@@ -250,6 +261,7 @@ function logoutBusiness() {
 
       const canAssign = data.canAssign === true;
       setLeadCanAssign(canAssign);
+      setLeadCanUpdatePipeline(data.canUpdatePipeline === true);
 
       if (canAssign) {
         try {
@@ -277,10 +289,15 @@ function logoutBusiness() {
     }
   }
 
-  async function addBusinessLead(name, contact, status) {
+  async function addBusinessLead(name, contact, status, dealValue = 0) {
     const cleanName = (name || "").trim();
     const cleanContact = (contact || "").trim();
     const cleanStatus = (status || "new").trim().toLowerCase();
+    const cleanDealValue = Number(dealValue || 0);
+    if (!Number.isFinite(cleanDealValue) || cleanDealValue < 0) {
+      alert("Please enter a valid non-negative deal value.");
+      return false;
+    }
 
     if (!cleanName) {
       alert("🚀 " + p1.replace(" Active", " is fully operational & active!"));
@@ -297,7 +314,8 @@ function logoutBusiness() {
         body: JSON.stringify({
           name: cleanName,
           contact: cleanContact,
-          status: cleanStatus
+          status: cleanStatus,
+          deal_value: cleanDealValue
         })
       });
 
@@ -337,6 +355,7 @@ function logoutBusiness() {
           name: values.name,
           contact: values.contact,
           status: values.status,
+          deal_value: Number(values.deal_value || 0),
           notes: values.notes || ""
         })
       });
@@ -354,6 +373,33 @@ function logoutBusiness() {
       return false;
     } finally {
       setLeadSaving(false);
+    }
+  }
+
+  async function updateBusinessLeadStage(id, stage) {
+    try {
+      const response = await fetch(`/api/leads/${encodeURIComponent(id)}/stage`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ stage })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Failed to update pipeline stage.");
+      if (data.lead) {
+        setBusinessLeads((prev) => prev.map((lead) =>
+          lead.id === id ? { ...lead, ...data.lead } : lead
+        ));
+      } else {
+        setBusinessLeads((prev) => prev.map((lead) =>
+          lead.id === id ? { ...lead, pipeline_stage: stage } : lead
+        ));
+      }
+    } catch (error) {
+      alert(error.message || "Failed to update pipeline stage.");
+      loadBusinessLeads();
     }
   }
 
@@ -424,6 +470,7 @@ function logoutBusiness() {
   useEffect(() => {
     const accountId = getAccountId(authUser);
 
+    setLoadedAccountId(null);
     accountStorageReadyRef.current = false;
     accountStorageIdRef.current = accountId;
 
@@ -436,6 +483,10 @@ function logoutBusiness() {
       setIndustryMode("general");
       setActiveChatId(null);
       setActiveBusinessChatId(null);
+      setAppMode("chat");
+      setBusinessWorkspaceTab("");
+      setAccountStorageLoaded(false);
+      setLoadedAccountId(null);
       return;
     }
 
@@ -536,16 +587,88 @@ function logoutBusiness() {
       )
     );
 
-    setActiveChatId(null);
-    setActiveBusinessChatId(null);
+    const savedMode = localStorage.getItem(
+      getAccountStorageKey(APP_MODE_KEY, authUser)
+    );
+    const savedWorkspaceTab = localStorage.getItem(
+      getAccountStorageKey(WORKSPACE_TAB_KEY, authUser)
+    );
+    const allowedWorkspaceTabs = [
+      "", "reminders", "employees", "sales-reports",
+      "multi-business", "automations", "api-webhooks", "permissions"
+    ];
+
+    setAppMode(savedMode === "business" ? "business" : "chat");
+    setBusinessWorkspaceTab(
+      allowedWorkspaceTabs.includes(savedWorkspaceTab)
+        ? savedWorkspaceTab
+        : ""
+    );
+
+    const savedChatId = readStoredJson(
+      getAccountStorageKey(ACTIVE_CHAT_ID_KEY, authUser),
+      null
+    );
+    const savedBusinessChatId = readStoredJson(
+      getAccountStorageKey(ACTIVE_BUSINESS_CHAT_ID_KEY, authUser),
+      null
+    );
+
+    setActiveChatId(
+      typeof savedChatId === "string" ? savedChatId : null
+    );
+    setActiveBusinessChatId(
+      typeof savedBusinessChatId === "string"
+        ? savedBusinessChatId
+        : null
+    );
 
     accountStorageReadyRef.current = true;
+    setLoadedAccountId(accountId);
+    setAccountStorageLoaded(true);
   }, [authUser]);
+
+  useEffect(() => {
+    const accountId = getAccountId(authUser);
+    if (
+      !accountStorageLoaded ||
+      loadedAccountId !== getAccountId(authUser) ||
+      !accountStorageReadyRef.current ||
+      !accountId ||
+      accountStorageIdRef.current !== accountId
+    ) return;
+
+    try {
+      localStorage.setItem(
+        getAccountStorageKey(APP_MODE_KEY, authUser),
+        appMode
+      );
+      localStorage.setItem(
+        getAccountStorageKey(WORKSPACE_TAB_KEY, authUser),
+        businessWorkspaceTab
+      );
+      localStorage.setItem(
+        getAccountStorageKey(ACTIVE_CHAT_ID_KEY, authUser),
+        JSON.stringify(activeChatId)
+      );
+      localStorage.setItem(
+        getAccountStorageKey(ACTIVE_BUSINESS_CHAT_ID_KEY, authUser),
+        JSON.stringify(activeBusinessChatId)
+      );
+    } catch (error) {
+      console.error("Workspace state save failed:", error);
+    }
+  }, [
+    accountStorageLoaded, loadedAccountId, authUser, appMode,
+    businessWorkspaceTab, activeChatId, activeBusinessChatId
+  ]);
 
   useEffect(() => {
     const key = getAccountStorageKey(CURRENT_CHAT_KEY, authUser);
 
     if (
+      !accountStorageLoaded ||
+      loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
@@ -558,12 +681,14 @@ function logoutBusiness() {
     } catch (error) {
       console.error("Chat save failed:", error);
     }
-  }, [chatMessages, authUser]);
+  }, [chatMessages, authUser, loadedAccountId]);
 
   useEffect(() => {
     const key = getAccountStorageKey(BUSINESS_CHAT_KEY, authUser);
 
     if (
+      !accountStorageLoaded ||
+      loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
@@ -576,7 +701,7 @@ function logoutBusiness() {
     } catch (error) {
       console.error("Business chat save failed:", error);
     }
-  }, [businessMessages, authUser]);
+  }, [businessMessages, authUser, loadedAccountId]);
 
   useEffect(() => {
     const key = getAccountStorageKey(
@@ -585,6 +710,8 @@ function logoutBusiness() {
     );
 
     if (
+      !accountStorageLoaded ||
+      loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
@@ -593,7 +720,7 @@ function logoutBusiness() {
     }
 
     localStorage.setItem(key, businessKnowledge);
-  }, [businessKnowledge, authUser]);
+  }, [businessKnowledge, authUser, loadedAccountId]);
 
   useEffect(() => {
     const key = getAccountStorageKey(
@@ -602,6 +729,8 @@ function logoutBusiness() {
     );
 
     if (
+      !accountStorageLoaded ||
+      loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
@@ -610,7 +739,7 @@ function logoutBusiness() {
     }
 
     localStorage.setItem(key, industryMode);
-  }, [industryMode, authUser]);
+  }, [industryMode, authUser, loadedAccountId]);
 
 
   useEffect(() => {
@@ -623,6 +752,8 @@ function logoutBusiness() {
     const key = getAccountStorageKey(CHAT_HISTORY_KEY, authUser);
 
     if (
+      !accountStorageLoaded ||
+      loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
@@ -631,7 +762,7 @@ function logoutBusiness() {
     }
 
     localStorage.setItem(key, JSON.stringify(chatHistory));
-  }, [chatHistory, authUser]);
+  }, [chatHistory, authUser, loadedAccountId]);
 
   useEffect(() => {
     const key = getAccountStorageKey(
@@ -640,6 +771,8 @@ function logoutBusiness() {
     );
 
     if (
+      !accountStorageLoaded ||
+      loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
@@ -651,10 +784,10 @@ function logoutBusiness() {
       key,
       JSON.stringify(businessHistory)
     );
-  }, [businessHistory, authUser]);
+  }, [businessHistory, authUser, loadedAccountId]);
 
   useEffect(() => {
-    if (messages.length === 0) return;
+    if (!accountStorageLoaded || messages.length === 0) return;
 
     const safeMessages = messages.map((message) => ({
       ...message,
@@ -701,7 +834,10 @@ attachments: Array.isArray(message.attachments)
           : [updatedChat, ...prev];
       });
     }
-  }, [messages, appMode, activeChatId, activeBusinessChatId]);
+  }, [
+    messages, appMode, activeChatId, activeBusinessChatId,
+    accountStorageLoaded
+  ]);
 
   function newChat() {
     setMessages([]);
@@ -1626,61 +1762,28 @@ ${userMessage}`
               💼 Business
             </button>
 
-            <button
-              className={`header-button ${businessWorkspaceTab === "reminders" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("reminders")}
-            >
-              🔔 Reminders
-            </button>
+            <div className={`advanced-feature-menu ${showAdvancedFeatures ? "is-open" : ""}`}>
+              <button
+                type="button"
+                className={`header-button advanced-feature-toggle ${["reminders", "employees", "sales-reports", "multi-business", "automations", "api-webhooks", "permissions"].includes(businessWorkspaceTab) ? "mode-active" : ""}`}
+                aria-expanded={showAdvancedFeatures}
+                onClick={() => setShowAdvancedFeatures((prev) => !prev)}
+              >
+                ✨ More Features {showAdvancedFeatures ? "▲" : "▼"}
+              </button>
 
-            <button
-              className={`header-button ${businessWorkspaceTab === "employees" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("employees")}
-            >
-              👥 Employees
-            </button>
-
-            <button
-              className={`header-button ${businessWorkspaceTab === "sales-reports" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("sales-reports")}
-            >
-              📈 Sales Reports
-            </button>
-
-            <button
-              className={`header-button ${businessWorkspaceTab === "multi-business" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("multi-business")}
-            >
-              🏢 Multi-Business
-            </button>
-
-            <button
-              className={`header-button ${businessWorkspaceTab === "automations" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("automations")}
-            >
-              ⚡ AI Automation
-            </button>
-
-            <button
-              className={`header-button ${businessWorkspaceTab === "custom-ai" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("custom-ai")}
-            >
-              🧠 Custom AI
-            </button>
-
-            <button
-              className={`header-button ${businessWorkspaceTab === "api-webhooks" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("api-webhooks")}
-            >
-              🔌 API & Webhooks
-            </button>
-
-            <button
-              className={`header-button ${businessWorkspaceTab === "permissions" ? "mode-active" : ""}`}
-              onClick={() => setBusinessWorkspaceTab("permissions")}
-            >
-              🔐 Roles & Permissions
-            </button>
+              {showAdvancedFeatures && (
+                <div className="advanced-feature-panel">
+                  <button className={`header-button ${businessWorkspaceTab === "reminders" ? "mode-active" : ""}`} onClick={() => { setBusinessWorkspaceTab("reminders"); setShowAdvancedFeatures(false); }}>🔔 Reminders</button>
+                  <button className={`header-button ${businessWorkspaceTab === "employees" ? "mode-active" : ""}`} onClick={() => { setBusinessWorkspaceTab("employees"); setShowAdvancedFeatures(false); }}>👥 Employees</button>
+                  <button className={`header-button ${businessWorkspaceTab === "sales-reports" ? "mode-active" : ""}`} onClick={() => { setBusinessWorkspaceTab("sales-reports"); setShowAdvancedFeatures(false); }}>📈 Sales Reports</button>
+                  <button className={`header-button ${businessWorkspaceTab === "multi-business" ? "mode-active" : ""}`} onClick={() => { setBusinessWorkspaceTab("multi-business"); setShowAdvancedFeatures(false); }}>🏢 Multi-Business</button>
+                  <button className={`header-button ${businessWorkspaceTab === "automations" ? "mode-active" : ""}`} onClick={() => { setBusinessWorkspaceTab("automations"); setShowAdvancedFeatures(false); }}>⚡ AI Automation</button>
+                  <button className={`header-button ${businessWorkspaceTab === "api-webhooks" ? "mode-active" : ""}`} onClick={() => { setBusinessWorkspaceTab("api-webhooks"); setShowAdvancedFeatures(false); }}>🔌 API & Webhooks</button>
+                  <button className={`header-button ${businessWorkspaceTab === "permissions" ? "mode-active" : ""}`} onClick={() => { setBusinessWorkspaceTab("permissions"); setShowAdvancedFeatures(false); }}>🔐 Roles & Permissions</button>
+                </div>
+              )}
+            </div>
 
             <button
               className="header-button"
@@ -1688,6 +1791,8 @@ ${userMessage}`
             >
               🗂️ History
             </button>
+
+            <button type="button" className="header-button upgrade-header-button" onClick={() => setShowUpgrade(true)}>✨ Upgrade</button>
 
             <button className="header-button" onClick={newChat}>
               🆕 New Chat
@@ -1726,6 +1831,10 @@ ${userMessage}`
           </div>
         </div>
       </header>
+
+      {showUpgrade && (
+        <UpgradePlans token={authToken} onClose={() => setShowUpgrade(false)} />
+      )}
 
       {showHistory && (
         <aside className="history-panel">
@@ -1868,6 +1977,15 @@ ${userMessage}`
               id="business-crm-lead-contact"
               placeholder="Email / phone"
             />
+            <input
+              id="business-crm-lead-value"
+              type="number"
+              min="0"
+              step="0.01"
+              defaultValue="0"
+              placeholder="Deal Value (₹)"
+              aria-label="Deal value in rupees"
+            />
             <select id="business-crm-lead-status" defaultValue="new">
               <option value="new">New</option>
               <option value="warm">Warm</option>
@@ -1884,13 +2002,15 @@ ${userMessage}`
                   document.getElementById("business-crm-lead-contact")?.value.trim() || "";
                 const status =
                   document.getElementById("business-crm-lead-status")?.value || "new";
+                const dealValue =
+                  document.getElementById("business-crm-lead-value")?.value || "0";
 
                 if (!name) {
                   alert("🚀 " + p1.replace(" Active", " is fully operational & active!"));
                   return;
                 }
 
-                const added = await addBusinessLead(name, contact, status);
+                const added = await addBusinessLead(name, contact, status, dealValue);
 
                 if (!added) return;
 
@@ -1899,6 +2019,8 @@ ${userMessage}`
 
                 if (nameInput) nameInput.value = "";
                 if (contactInput) contactInput.value = "";
+                const valueInput = document.getElementById("business-crm-lead-value");
+                if (valueInput) valueInput.value = "0";
               }}
             >
               ➕ Add Lead
@@ -1913,20 +2035,7 @@ ${userMessage}`
               placeholder="Search leads by name or contact..."
               aria-label="Search leads"
             />
-            {leadCanAssign && (
-              <div className="business-crm-filters">
-                {["all", "assigned", "unassigned"].map((filter) => (
-                  <button
-                    key={filter}
-                    type="button"
-                    className={leadFilter === filter ? "active" : ""}
-                    onClick={() => setLeadFilter(filter)}
-                  >
-                    {filter === "all" ? "All" : filter === "assigned" ? "Assigned" : "Unassigned"}
-                  </button>
-                ))}
-              </div>
-            )}
+
           </div>
 
           <div className="business-crm-list">
@@ -1937,13 +2046,7 @@ ${userMessage}`
                   !query ||
                   String(lead.name || "").toLowerCase().includes(query) ||
                   String(lead.contact || "").toLowerCase().includes(query);
-                const assigned = Boolean(lead.assigned_to);
-                const matchesFilter =
-                  !leadCanAssign ||
-                  leadFilter === "all" ||
-                  (leadFilter === "assigned" && assigned) ||
-                  (leadFilter === "unassigned" && !assigned);
-                return matchesSearch && matchesFilter;
+                return matchesSearch;
               });
 
               if (businessLeadsLoading) {
@@ -1975,6 +2078,15 @@ ${userMessage}`
                         onChange={(e) => setLeadEditForm((v) => ({ ...v, contact: e.target.value }))}
                         placeholder="Email / phone"
                         aria-label="Lead contact"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={leadEditForm.deal_value ?? "0"}
+                        onChange={(e) => setLeadEditForm((v) => ({ ...v, deal_value: e.target.value }))}
+                        placeholder="Deal Value (₹)"
+                        aria-label="Deal value in rupees"
                       />
                       <select
                         value={leadEditForm.status}
@@ -2011,11 +2123,9 @@ ${userMessage}`
                         <strong>{lead.name}</strong>
                         <span>{lead.contact || "No contact provided"}</span>
                         <small>Status: {lead.status}</small>
-                        <small className="business-crm-assignee">
-                          {lead.assigned_to_name
-                            ? "Assigned to: " + lead.assigned_to_name
-                            : "Not assigned"}
-                        </small>
+                        <small>Deal Value: ₹{Number(lead.deal_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</small>
+                        <small>Pipeline: {lead.pipeline_stage || "new"}</small>
+
                       </div>
 
                       <div className="business-crm-card-actions">
@@ -2026,28 +2136,31 @@ ${userMessage}`
                             setLeadEditForm({
                               name: lead.name || "",
                               contact: lead.contact || "",
-                              status: lead.status || "new"
+                              status: lead.status || "new",
+                              deal_value: String(lead.deal_value ?? 0)
                             });
                           }}
                         >
                           ✏️ Edit
                         </button>
 
-                        {leadCanAssign && (
+                        {leadCanUpdatePipeline && (
                           <select
                             className="business-crm-assign"
-                            value={lead.assigned_to || ""}
-                            onChange={(e) => assignBusinessLead(lead.id, e.target.value)}
-                            aria-label={"Assign " + lead.name}
+                            value={lead.pipeline_stage || "new"}
+                            onChange={(e) => updateBusinessLeadStage(lead.id, e.target.value)}
+                            aria-label={"Pipeline stage for " + lead.name}
                           >
-                            <option value="">Unassigned</option>
-                            {leadTeamMembers.map((member) => (
-                              <option key={member.id} value={member.id}>
-                                {member.name} ({member.role})
-                              </option>
-                            ))}
+                            <option value="new">New</option>
+                            <option value="contacted">Contacted</option>
+                            <option value="qualified">Qualified</option>
+                            <option value="proposal">Proposal</option>
+                            <option value="won">Won</option>
+                            <option value="lost">Lost</option>
                           </select>
                         )}
+
+
 
                         <button
                           type="button"

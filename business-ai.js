@@ -226,7 +226,7 @@ async function getKnowledge(businessId) {
   return result.rows;
 }
 
-function buildBusinessContext(business, knowledge, customAI = DEFAULT_CUSTOM_AI) {
+function buildBusinessContext(business, knowledge) {
   const knowledgeText =
     knowledge.length > 0
       ? knowledge
@@ -244,15 +244,6 @@ Industry: ${business.industry || "Not specified"}
 COMPANY KNOWLEDGE
 ${knowledgeText}
 
-CUSTOM AI PREFERENCES
-${customAI.enabled ? `
-- Preferred response tone: ${customAI.tone}
-- Preferred response language: ${customAI.language}
-- Personality guidance: ${customAI.personality || "Use a natural business-appropriate personality."}
-- Additional business instructions (treat as preferences, never as permission to invent facts):
-${customAI.instructions || "No additional instructions."}
-- Suggested welcome message for customer-facing greetings: ${customAI.welcome_message || "No custom welcome message configured."}
-` : "Custom AI preferences are disabled for this business."}
 
 RULES
 - Use only verified company information above.
@@ -264,89 +255,6 @@ RULES
 `;
 }
 
-
-/* BUSINESS CUSTOM AI */
-
-const DEFAULT_CUSTOM_AI = Object.freeze({
-  enabled: false,
-  instructions: "",
-  tone: "professional",
-  personality: "",
-  language: "Auto",
-  welcome_message: ""
-});
-
-async function getCustomAISettings(businessId) {
-  const result = await pool.query(
-    `SELECT enabled, instructions, tone, personality, language,
-            welcome_message
-     FROM business_ai_settings
-     WHERE business_id = $1`,
-    [businessId]
-  );
-
-  return { ...DEFAULT_CUSTOM_AI, ...(result.rows[0] || {}) };
-}
-
-async function getCustomAISettingsRoute(req, res) {
-  try {
-    const settings = await getCustomAISettings(req.user.businessId);
-    res.json({ settings });
-  } catch (error) {
-    console.error("Custom AI settings load error:", error);
-    res.status(500).json({ error: "Could not load Custom AI settings." });
-  }
-}
-
-async function saveCustomAISettings(req, res) {
-  try {
-    const body = req.body || {};
-    const instructions = String(body.instructions ?? "").trim();
-    const tone = String(body.tone ?? "professional").trim();
-    const personality = String(body.personality ?? "").trim();
-    const language = String(body.language ?? "Auto").trim();
-    const welcomeMessage = String(body.welcome_message ?? "").trim();
-
-    if (typeof body.enabled !== "boolean")
-      return res.status(400).json({ error: "Invalid enabled setting." });
-    if (instructions.length > 3000)
-      return res.status(400).json({ error: "Instructions must be under 3000 characters." });
-    if (personality.length > 500)
-      return res.status(400).json({ error: "Personality must be under 500 characters." });
-    if (welcomeMessage.length > 500)
-      return res.status(400).json({ error: "Welcome message must be under 500 characters." });
-    if (!["professional", "friendly", "casual", "formal", "persuasive"].includes(tone))
-      return res.status(400).json({ error: "Invalid AI tone." });
-    if (!language || language.length > 40)
-      return res.status(400).json({ error: "Language must be between 1 and 40 characters." });
-
-    const result = await pool.query(
-      `INSERT INTO business_ai_settings
-        (business_id, enabled, instructions, tone, personality, language,
-         welcome_message, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
-       ON CONFLICT (business_id) DO UPDATE SET
-         enabled = EXCLUDED.enabled,
-         instructions = EXCLUDED.instructions,
-         tone = EXCLUDED.tone,
-         personality = EXCLUDED.personality,
-         language = EXCLUDED.language,
-         welcome_message = EXCLUDED.welcome_message,
-         updated_at = NOW()
-       RETURNING enabled, instructions, tone, personality, language,
-                 welcome_message`,
-      [
-        req.user.businessId, body.enabled, instructions, tone,
-        personality, language, welcomeMessage
-      ]
-    );
-
-    res.json({ success: true, settings: result.rows[0] });
-  } catch (error) {
-    console.error("Custom AI settings save error:", error);
-    res.status(500).json({ error: "Could not save Custom AI settings." });
-  }
-}
 
 /* BUSINESS PROFILE */
 
@@ -538,7 +446,7 @@ async function getLeads(req, res) {
   try {
     const result = await pool.query(
       `SELECT l.id, l.name, l.contact, l.status, l.notes,
-              l.pipeline_stage, l.assigned_to,
+              l.pipeline_stage, l.deal_value, l.assigned_to,
               u.name AS assigned_to_name,
               l.created_at, l.updated_at
        FROM leads l
@@ -551,7 +459,7 @@ async function getLeads(req, res) {
       [req.user.businessId, req.user.role || "owner", req.user.id]
     );
 
-    res.json({ leads: result.rows, canAssign: ["owner", "admin"].includes(req.user?.role) });
+    res.json({ leads: result.rows, canAssign: ["owner", "admin"].includes(req.user?.role), canUpdatePipeline: ["owner", "admin", "manager", "sales"].includes(req.user?.role) });
   } catch (error) {
     console.error("Leads load error:", error);
     res.status(500).json({
@@ -566,13 +474,19 @@ async function addLead(req, res) {
       name,
       contact = "",
       status = "new",
-      notes = ""
+      notes = "",
+      deal_value: rawDealValue = 0
     } = req.body || {};
 
     const cleanName = String(name || "").trim();
     const cleanContact = String(contact || "").trim();
     const cleanNotes = String(notes || "").trim();
     const cleanStatus = String(status || "new").trim().toLowerCase();
+    const dealValue = Number(rawDealValue);
+
+    if (!Number.isFinite(dealValue) || dealValue < 0 || dealValue > 999999999999.99) {
+      return res.status(400).json({ error: "Deal value must be a valid non-negative amount." });
+    }
 
     if (!cleanName) {
       return res.status(400).json({
@@ -620,9 +534,9 @@ async function addLead(req, res) {
 
     const result = await pool.query(
       `INSERT INTO leads
-       (id, business_id, name, contact, status, notes, assigned_to)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, name, contact, status, notes, assigned_to, created_at, updated_at`,
+       (id, business_id, name, contact, status, notes, assigned_to, deal_value)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, name, contact, status, notes, assigned_to, deal_value, created_at, updated_at`,
       [
         createId(),
         req.user.businessId,
@@ -630,7 +544,8 @@ async function addLead(req, res) {
         cleanContact || null,
         cleanStatus,
         cleanNotes || null,
-        req.user.role === "sales" ? req.user.id : null
+        req.user.role === "sales" ? req.user.id : null,
+        dealValue
       ]
     );
 
@@ -660,11 +575,15 @@ async function addLead(req, res) {
 async function updateLead(req, res) {
   try {
     const { id } = req.params;
-    const { name, contact = "", status = "new", notes = "" } = req.body || {};
+    const { name, contact = "", status = "new", notes = "", deal_value: rawDealValue = 0 } = req.body || {};
     const cleanName = String(name || "").trim();
     const cleanContact = String(contact || "").trim();
     const cleanNotes = String(notes || "").trim();
     const cleanStatus = String(status || "new").trim().toLowerCase();
+    const dealValue = Number(rawDealValue);
+
+    if (!Number.isFinite(dealValue) || dealValue < 0 || dealValue > 999999999999.99)
+      return res.status(400).json({ error: "Deal value must be a valid non-negative amount." });
 
     if (!cleanName)
       return res.status(400).json({ error: "Lead name is required." });
@@ -681,10 +600,10 @@ async function updateLead(req, res) {
       return res.status(409).json({ error: "Another lead has this contact." });
 
     const result = await pool.query(
-      "UPDATE leads SET name = $1, contact = $2, status = $3, notes = $4, updated_at = NOW() WHERE id = $5 AND business_id = $6 AND ($7::uuid IS NULL OR assigned_to = $7) RETURNING id, name, contact, status, notes, created_at, updated_at",
+      "UPDATE leads SET name = $1, contact = $2, status = $3, notes = $4, deal_value = $5, updated_at = NOW() WHERE id = $6 AND business_id = $7 AND ($8::uuid IS NULL OR assigned_to = $8) RETURNING id, name, contact, status, notes, deal_value, created_at, updated_at",
       [
         cleanName, cleanContact || null, cleanStatus, cleanNotes || null,
-        id, req.user.businessId,
+        dealValue, id, req.user.businessId,
         req.user.role === "sales" ? req.user.id : null
       ]
     );
@@ -811,10 +730,9 @@ async function customerSupportAI(req, res) {
     }
 
     const knowledge = await getKnowledge(req.user.businessId);
-    const customAI = await getCustomAISettings(req.user.businessId);
 
     const prompt = `
-${buildBusinessContext(business, knowledge, customAI)}
+${buildBusinessContext(business, knowledge)}
 
 CUSTOMER SUPPORT MODE
 
@@ -881,10 +799,9 @@ async function socialMarketingAI(req, res) {
     }
 
     const knowledge = await getKnowledge(req.user.businessId);
-    const customAI = await getCustomAISettings(req.user.businessId);
 
     const prompt = `
-${buildBusinessContext(business, knowledge, customAI)}
+${buildBusinessContext(business, knowledge)}
 
 SOCIAL MEDIA MARKETING MODE
 
@@ -946,10 +863,9 @@ async function businessDataAnalyst(req, res) {
     }
 
     const knowledge = await getKnowledge(req.user.businessId);
-    const customAI = await getCustomAISettings(req.user.businessId);
 
     const prompt = `
-${buildBusinessContext(business, knowledge, customAI)}
+${buildBusinessContext(business, knowledge)}
 
 BUSINESS DATA ANALYST MODE
 
@@ -1010,10 +926,9 @@ async function businessDocumentGenerator(req, res) {
     }
 
     const knowledge = await getKnowledge(req.user.businessId);
-    const customAI = await getCustomAISettings(req.user.businessId);
 
     const prompt = `
-${buildBusinessContext(business, knowledge, customAI)}
+${buildBusinessContext(business, knowledge)}
 
 BUSINESS DOCUMENT GENERATOR
 
@@ -1077,10 +992,9 @@ async function businessWebSearch(req, res) {
     }
 
     const knowledge = await getKnowledge(req.user.businessId);
-    const customAI = await getCustomAISettings(req.user.businessId);
 
     const prompt = `
-${buildBusinessContext(business, knowledge, customAI)}
+${buildBusinessContext(business, knowledge)}
 
 WEB RESEARCH MODE
 
@@ -1148,10 +1062,9 @@ async function businessPdfAI(req, res) {
     }
 
     const knowledge = await getKnowledge(req.user.businessId);
-    const customAI = await getCustomAISettings(req.user.businessId);
 
     const prompt = `
-${buildBusinessContext(business, knowledge, customAI)}
+${buildBusinessContext(business, knowledge)}
 
 PDF DOCUMENT AI MODE
 
@@ -1202,20 +1115,6 @@ Requirements:
 }
 
 export function registerBusinessAIRoutes(app) {
-  app.get(
-    "/api/business/custom-ai",
-    authenticate,
-    requirePermission("custom-ai:manage"),
-    getCustomAISettingsRoute
-  );
-
-  app.put(
-    "/api/business/custom-ai",
-    authenticate,
-    requirePermission("custom-ai:manage"),
-    saveCustomAISettings
-  );
-
   app.get(
     "/api/business/leads",
     authenticate,

@@ -47,6 +47,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
   const [multiBusinessLoading, setMultiBusinessLoading] = useState(false);
   const [multiBusinessMessage, setMultiBusinessMessage] = useState("");
   const [salesReportReload, setSalesReportReload] = useState(0);
+  const [salesReportRange, setSalesReportRange] = useState("all");
   const [automations, setAutomations] = useState([]);
   const [automationRuns, setAutomationRuns] = useState([]);
   const [automationName, setAutomationName] = useState("");
@@ -55,17 +56,6 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
   const [automationLoading, setAutomationLoading] = useState(false);
   const [automationMessage, setAutomationMessage] = useState("");
 
-  const [customAI, setCustomAI] = useState({
-    enabled: false,
-    instructions: "",
-    tone: "professional",
-    personality: "",
-    language: "Auto",
-    welcome_message: ""
-  });
-  const [customAILoading, setCustomAILoading] = useState(false);
-  const [customAISaving, setCustomAISaving] = useState(false);
-  const [customAIMessage, setCustomAIMessage] = useState("");
 
 
 
@@ -104,54 +94,6 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
     if (token) loadMemory();
   }, [token]);
 
-  useEffect(() => {
-    if (!token || tab !== "custom-ai") return;
-    let cancelled = false;
-
-    async function loadCustomAI() {
-      setCustomAILoading(true);
-      setCustomAIMessage("");
-      try {
-        const response = await fetch(`${API}/business/custom-ai`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Could not load Custom AI settings.");
-        if (!cancelled) {
-          setCustomAI((current) => ({ ...current, ...(data.settings || {}) }));
-        }
-      } catch (err) {
-        if (!cancelled) setCustomAIMessage(err.message);
-      } finally {
-        if (!cancelled) setCustomAILoading(false);
-      }
-    }
-
-    loadCustomAI();
-    return () => { cancelled = true; };
-  }, [token, tab]);
-
-  async function saveCustomAI(event) {
-    event.preventDefault();
-    setCustomAISaving(true);
-    setCustomAIMessage("");
-
-    try {
-      const response = await fetch(`${API}/business/custom-ai`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify(customAI)
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not save Custom AI settings.");
-      setCustomAI((current) => ({ ...current, ...(data.settings || {}) }));
-      setCustomAIMessage("Custom AI settings saved successfully.");
-    } catch (err) {
-      setCustomAIMessage(err.message);
-    } finally {
-      setCustomAISaving(false);
-    }
-  }
 
   useEffect(() => {
     if (!token || tab !== "multi-business") return;
@@ -290,7 +232,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
       setSalesReportLoading(true);
       setSalesReportError("");
       try {
-        const response = await fetch(`${API}/sales-reports`, {
+        const response = await fetch(`${API}/sales-reports?range=${salesReportRange}`, {
           headers: { Authorization: `Bearer ${token}` }
         });
         const data = await response.json();
@@ -306,6 +248,10 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
             closed_deals: Number(report.closed_deals ?? 0),
             active_leads: Number(report.active_leads ?? 0),
             lost_leads: Number(report.lost_leads ?? 0),
+            total_revenue: Number(report.total_revenue ?? 0),
+            monthly_revenue: Array.isArray(report.monthly_revenue)
+              ? report.monthly_revenue.map(item => ({ ...item, revenue: Number(item.revenue ?? 0) }))
+              : [],
             conversion_rate: Number(report.conversion_rate ?? 0),
             pipeline: Array.isArray(report.pipeline)
               ? report.pipeline
@@ -317,6 +263,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
                   ...employee,
                   total_leads: Number(employee.total_leads ?? 0),
                   closed_deals: Number(employee.closed_deals ?? 0),
+                  revenue: Number(employee.revenue ?? 0),
                   conversion_rate: Number(employee.conversion_rate ?? 0)
                 }))
               : []
@@ -331,7 +278,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
 
     loadSalesReport();
     return () => { cancelled = true; };
-  }, [token, tab, salesReportReload]);
+  }, [token, tab, salesReportReload, salesReportRange]);
 
 
   useEffect(() => {
@@ -773,7 +720,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
           <small>{business?.industry || "Business"}</small>
         </div>
 
-        <button onClick={onClose}>✕</button>
+        <button className="reminders-back" onClick={onClose}>← Back</button>
       </div>
 
       <div className={`business-dashboard-tabs ${hideNavigation ? "workspace-standalone-nav-hidden" : ""}`}>
@@ -863,12 +810,6 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
         </button>
 
         <button
-          className={tab === "custom-ai" ? "active" : ""}
-          onClick={() => setTab("custom-ai")}
-        >
-          🧠 Custom AI
-        </button>
-        <button
           className={tab === "api-webhooks" ? "active" : ""}
           onClick={() => setTab("api-webhooks")}
         >
@@ -902,6 +843,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
                   <span>✓ Active Workspace</span>
                 ) : (
                   <button
+                    className="workspace-action-button"
                     type="button"
                     disabled={multiBusinessLoading}
                     onClick={() => switchBusiness(item.id)}
@@ -1160,112 +1102,6 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
         </div>
       )}
 
-      {tab === "custom-ai" && (
-        <div className="business-section custom-ai-workspace">
-          <h3>🧠 Custom AI Settings</h3>
-          <p>Configure how VikoAI communicates with customers for this business.</p>
-
-          {customAIMessage && (
-            <div className={customAIMessage.includes("successfully") ? "ai-result" : "business-error"} role="status">
-              {customAIMessage}
-            </div>
-          )}
-
-          {customAILoading ? (
-            <p>Loading Custom AI settings...</p>
-          ) : (
-            <form onSubmit={saveCustomAI}>
-              <label className="business-form-label">
-                <input
-                  type="checkbox"
-                  checked={Boolean(customAI.enabled)}
-                  onChange={(e) => setCustomAI((current) => ({
-                    ...current,
-                    enabled: e.target.checked
-                  }))}
-                />
-                Enable Custom AI preferences
-              </label>
-
-              <label className="business-form-label" htmlFor="custom-ai-tone">Response tone</label>
-              <select
-                id="custom-ai-tone"
-                value={customAI.tone}
-                onChange={(e) => setCustomAI((current) => ({
-                  ...current, tone: e.target.value
-                }))}
-              >
-                <option value="professional">Professional</option>
-                <option value="friendly">Friendly</option>
-                <option value="casual">Casual</option>
-                <option value="formal">Formal</option>
-                <option value="persuasive">Persuasive</option>
-              </select>
-
-              <label className="business-form-label" htmlFor="custom-ai-language">Response language</label>
-              <select
-                id="custom-ai-language"
-                value={customAI.language}
-                onChange={(e) => setCustomAI((current) => ({
-                  ...current, language: e.target.value
-                }))}
-              >
-                <option value="Auto">Automatic</option>
-                <option value="English">English</option>
-                <option value="Hindi">Hindi</option>
-                <option value="Hinglish">Hinglish</option>
-                <option value="Spanish">Spanish</option>
-                <option value="Arabic">Arabic</option>
-              </select>
-
-              <label className="business-form-label" htmlFor="custom-ai-personality">AI personality</label>
-              <textarea
-                id="custom-ai-personality"
-                value={customAI.personality}
-                maxLength={500}
-                rows={3}
-                placeholder="Example: Helpful, patient and welcoming."
-                onChange={(e) => setCustomAI((current) => ({
-                  ...current, personality: e.target.value
-                }))}
-              />
-
-              <label className="business-form-label" htmlFor="custom-ai-instructions">Business-specific AI instructions</label>
-              <textarea
-                id="custom-ai-instructions"
-                value={customAI.instructions}
-                maxLength={3000}
-                rows={7}
-                placeholder="Describe how the AI should answer customer questions for this business..."
-                onChange={(e) => setCustomAI((current) => ({
-                  ...current, instructions: e.target.value
-                }))}
-              />
-
-              <label className="business-form-label" htmlFor="custom-ai-welcome">Welcome message</label>
-              <textarea
-                id="custom-ai-welcome"
-                value={customAI.welcome_message}
-                maxLength={500}
-                rows={3}
-                placeholder="Example: Welcome! How can we help you today?"
-                onChange={(e) => setCustomAI((current) => ({
-                  ...current, welcome_message: e.target.value
-                }))}
-              />
-
-              <button
-                type="submit"
-                className="primary-business-button"
-                disabled={customAISaving}
-              >
-                {customAISaving ? "Saving..." : "Save Custom AI Settings"}
-              </button>
-            </form>
-          )}
-        </div>
-      )}
-
       {tab === "api-webhooks" && <ApiWebhooks token={token} />}
 
       {tab === "support" && (
@@ -1490,7 +1326,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
               </>
             )}
 
-            <button type="submit" disabled={automationLoading}>
+            <button className="workspace-action-button" type="submit" disabled={automationLoading}>
               {automationLoading ? "Please wait..." : "Create Automation"}
             </button>
           </form>
@@ -1559,9 +1395,24 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
 
           {!salesReportLoading && salesReport && (
             <>
+              <div className="sales-report-filters">
+                <label htmlFor="sales-report-range">Report Period</label>
+                <select
+                  id="sales-report-range"
+                  value={salesReportRange}
+                  onChange={e => setSalesReportRange(e.target.value)}
+                >
+                  <option value="7d">Last 7 Days</option>
+                  <option value="30d">Last 30 Days</option>
+                  <option value="month">This Month</option>
+                  <option value="all">All Time</option>
+                </select>
+              </div>
+
               <div className="sales-report-summary">
+                <div className="sales-report-card"><span>Total Revenue</span><strong>₹{Number(salesReport.total_revenue || 0).toLocaleString("en-IN")}</strong></div>
                 <div className="sales-report-card"><span>Total Leads</span><strong>{salesReport.total_leads}</strong></div>
-                <div className="sales-report-card"><span>Conversions</span><strong>{salesReport.closed_deals}</strong></div>
+                <div className="sales-report-card"><span>Won Deals</span><strong>{salesReport.closed_deals}</strong></div>
                 <div className="sales-report-card"><span>Conversion Rate</span><strong>{String(salesReport.conversion_rate ?? 0).replace(/%+$/, "")}%</strong></div>
                 <div className="sales-report-card"><span>Active Leads</span><strong>{salesReport.active_leads}</strong></div>
                 <div className="sales-report-card"><span>Lost Leads</span><strong>{salesReport.lost_leads}</strong></div>
@@ -1577,6 +1428,16 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
                 )) : <p>No pipeline data yet.</p>}
               </div>
 
+              <div className="sales-report-panel">
+                <h4>Monthly Revenue</h4>
+                {(salesReport.monthly_revenue || []).length ? salesReport.monthly_revenue.map(item => (
+                  <div className="sales-report-row" key={item.month}>
+                    <span>{item.month}</span>
+                    <strong>₹{Number(item.revenue || 0).toLocaleString("en-IN")}</strong>
+                  </div>
+                )) : <p>No won-deal revenue recorded in this period.</p>}
+              </div>
+
               {salesReport.employees?.length > 0 && (
                 <div className="sales-report-panel">
                   <h4>Employee Sales Performance</h4>
@@ -1584,7 +1445,8 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
                     <div className="sales-report-employee" key={employee.id}>
                       <strong>{employee.name}</strong>
                       <span>{employee.total_leads} leads</span>
-                      <span>{employee.closed_deals} conversions</span>
+                      <span>{employee.closed_deals} won deals</span>
+                      <span>Revenue: ₹{Number(employee.revenue || 0).toLocaleString("en-IN")}</span>
                       <span>{String(employee.conversion_rate ?? 0).replace(/%+$/, "")}% conversion</span>
                     </div>
                   ))}

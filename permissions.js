@@ -4,13 +4,13 @@ const ROLE_PERMISSIONS = Object.freeze({
     "leads:view", "leads:create", "leads:update",
     "leads:delete", "leads:assign", "pipeline:update",
     "reports:view", "reminders:view", "reminders:manage", "memory:view", "memory:manage",
-    "ai:use", "profile:view", "automation:view", "automation:manage", "custom-ai:manage", "api-webhooks:manage"]),
+    "ai:use", "profile:view", "automation:view", "automation:manage", "api-webhooks:manage"]),
   admin: Object.freeze([
     "team:view",
     "leads:view", "leads:create", "leads:update",
     "leads:delete", "leads:assign", "pipeline:update",
     "reports:view", "reminders:view", "reminders:manage", "memory:view", "memory:manage",
-    "ai:use", "profile:view", "automation:view", "automation:manage", "custom-ai:manage", "api-webhooks:manage"]),
+    "ai:use", "profile:view", "automation:view", "automation:manage", "api-webhooks:manage"]),
   manager: Object.freeze([
     "team:view",
     "leads:view", "leads:create", "leads:update",

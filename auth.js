@@ -173,13 +173,198 @@ export async function verifyEmail(req, res) {
   }
 }
 
-export async function register(req, res) {
-  try {
-    const { name, email, password, businessName, industry } = req.body;
 
-    if (!name || !email || !password || !businessName) {
+function signupOtpHash(email, otp) {
+  return crypto.createHmac("sha256", process.env.JWT_SECRET)
+    .update(email + ":" + otp)
+    .digest("hex");
+}
+
+async function sendSignupOtpEmail(email, otp) {
+  const apiKey = process.env.BREVO_API_KEY;
+  const senderEmail = process.env.BREVO_SENDER_EMAIL;
+  const senderName = process.env.BREVO_SENDER_NAME || "VikoP AI";
+
+  if (!apiKey || !senderEmail) {
+    throw new Error("Brevo email service is not configured.");
+  }
+
+  const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "api-key": apiKey,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({
+      sender: { name: senderName, email: senderEmail },
+      to: [{ email }],
+      subject: "Your VikoP AI verification code",
+      textContent:
+        "Your VikoP AI email verification OTP is: " + otp +
+        "\n\nThis OTP expires in 10 minutes. Do not share it with anyone."
+    })
+  });
+
+  if (!response.ok) {
+    throw new Error("Brevo email failed (" + response.status + ").");
+  }
+}
+
+export async function requestSignupOtp(req, res) {
+  try {
+    const email = typeof req.body?.email === "string"
+      ? req.body.email.trim().toLowerCase()
+      : "";
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Enter a valid email address." });
+    }
+
+    const existing = await pool.query(
+      "SELECT id FROM users WHERE email = $1 LIMIT 1",
+      [email]
+    );
+
+    if (existing.rows.length) {
+      return res.status(409).json({
+        error: "An account with this email already exists. Please log in."
+      });
+    }
+
+    const previous = await pool.query(
+      "SELECT resend_after FROM signup_email_otps WHERE email = $1",
+      [email]
+    );
+
+    if (previous.rows[0]?.resend_after &&
+        new Date(previous.rows[0].resend_after) > new Date()) {
+      return res.status(429).json({
+        error: "Please wait before requesting another OTP."
+      });
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = signupOtpHash(email, otp);
+
+    await sendSignupOtpEmail(email, otp);
+
+    await pool.query(
+      `INSERT INTO signup_email_otps
+       (email, otp_hash, expires_at, attempts, resend_after,
+        verified_at, verification_token_hash, verification_token_expires_at)
+       VALUES ($1, $2, NOW() + INTERVAL '10 minutes', 0,
+               NOW() + INTERVAL '60 seconds', NULL, NULL, NULL)
+       ON CONFLICT (email) DO UPDATE SET
+         otp_hash = EXCLUDED.otp_hash,
+         expires_at = EXCLUDED.expires_at,
+         attempts = 0,
+         resend_after = EXCLUDED.resend_after,
+         verified_at = NULL,
+         verification_token_hash = NULL,
+         verification_token_expires_at = NULL`,
+      [email, otpHash]
+    );
+
+    return res.json({
+      message: "OTP sent. Please check your email inbox and spam folder."
+    });
+  } catch (error) {
+    console.error("Signup OTP send error:", error);
+    return res.status(503).json({
+      error: "OTP could not be sent. Please try again later."
+    });
+  }
+}
+
+export async function verifySignupOtp(req, res) {
+  try {
+    const email = typeof req.body?.email === "string"
+      ? req.body.email.trim().toLowerCase()
+      : "";
+    const otp = typeof req.body?.otp === "string"
+      ? req.body.otp.trim()
+      : "";
+
+    if (!email || !/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: "Enter your 6-digit OTP." });
+    }
+
+    const result = await pool.query(
+      `SELECT otp_hash, expires_at, attempts
+       FROM signup_email_otps WHERE email = $1 LIMIT 1`,
+      [email]
+    );
+
+    const record = result.rows[0];
+
+    if (!record || new Date(record.expires_at) <= new Date()) {
       return res.status(400).json({
-        error: "Name, email, password and business name are required."
+        error: "OTP is invalid or expired. Please request a new OTP."
+      });
+    }
+
+    if (Number(record.attempts) >= 5) {
+      return res.status(429).json({
+        error: "Too many incorrect attempts. Please request a new OTP."
+      });
+    }
+
+    const submittedHash = signupOtpHash(email, otp);
+    const expected = Buffer.from(record.otp_hash, "hex");
+    const submitted = Buffer.from(submittedHash, "hex");
+
+    if (expected.length !== submitted.length ||
+        !crypto.timingSafeEqual(expected, submitted)) {
+      await pool.query(
+        "UPDATE signup_email_otps SET attempts = attempts + 1 WHERE email = $1",
+        [email]
+      );
+      return res.status(400).json({
+        error: "Incorrect OTP. Please check your email and try again."
+      });
+    }
+
+    const verificationToken = crypto.randomBytes(32).toString("hex");
+    const verificationTokenHash = hashVerificationToken(verificationToken);
+
+    await pool.query(
+      `UPDATE signup_email_otps
+       SET verified_at = NOW(),
+           verification_token_hash = $1,
+           verification_token_expires_at = NOW() + INTERVAL '15 minutes'
+       WHERE email = $2`,
+      [verificationTokenHash, email]
+    );
+
+    return res.json({
+      verified: true,
+      verificationToken,
+      message: "Email verified successfully."
+    });
+  } catch (error) {
+    console.error("Signup OTP verification error:", error);
+    return res.status(500).json({
+      error: "Unable to verify OTP. Please try again."
+    });
+  }
+}
+
+export async function register(req, res) {
+  const client = await pool.connect();
+
+  try {
+    const { name, email, password, businessName, industry, verificationToken } =
+      req.body || {};
+
+    const normalizedEmail = typeof email === "string"
+      ? email.trim().toLowerCase()
+      : "";
+
+    if (!name?.trim() || !normalizedEmail || !password ||
+        !businessName?.trim() || !verificationToken) {
+      return res.status(400).json({
+        error: "Complete all fields and verify your email OTP first."
       });
     }
 
@@ -189,147 +374,89 @@ export async function register(req, res) {
       });
     }
 
-    const normalizedEmail = email.trim().toLowerCase();
+    const passwordHash = await bcrypt.hash(password, 12);
+    const businessId = createId();
+    const userId = createId();
 
-    const existing = await pool.query(
-      "SELECT id FROM users WHERE email = $1",
+    await client.query("BEGIN");
+
+    const otpResult = await client.query(
+      `SELECT email, verified_at, verification_token_hash,
+              verification_token_expires_at
+       FROM signup_email_otps
+       WHERE email = $1
+       FOR UPDATE`,
       [normalizedEmail]
     );
 
-    if (existing.rows.length > 0) {
+    const otpRecord = otpResult.rows[0];
+    const submittedTokenHash = hashVerificationToken(verificationToken);
+
+    if (!otpRecord || !otpRecord.verified_at ||
+        !otpRecord.verification_token_expires_at ||
+        new Date(otpRecord.verification_token_expires_at) <= new Date() ||
+        otpRecord.verification_token_hash !== submittedTokenHash) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({
+        error: "Please verify your email OTP again before creating your account."
+      });
+    }
+
+    const existing = await client.query(
+      "SELECT id FROM users WHERE email = $1 LIMIT 1",
+      [normalizedEmail]
+    );
+
+    if (existing.rows.length) {
+      await client.query("ROLLBACK");
       return res.status(409).json({
         error: "An account with this email already exists."
       });
     }
 
-    const businessId = createId();
-    const userId = createId();
-    const passwordHash = await bcrypt.hash(password, 12);
-
-    const verificationToken = crypto.randomBytes(32).toString("hex");
-    const verificationTokenHash = hashVerificationToken(
-      verificationToken
+    await client.query(
+      "INSERT INTO businesses (id, name, industry) VALUES ($1, $2, $3)",
+      [businessId, businessName.trim(), industry?.trim() || null]
     );
 
-    const verificationExpiresAt = new Date(
-      Date.now() + 24 * 60 * 60 * 1000
+    await client.query(
+      `INSERT INTO users
+       (id, business_id, name, email, password_hash, email_verified)
+       VALUES ($1, $2, $3, $4, $5, TRUE)`,
+      [userId, businessId, name.trim(), normalizedEmail, passwordHash]
     );
 
-    const client = await pool.connect();
+    await client.query(
+      "INSERT INTO business_memberships (user_id, business_id) VALUES ($1, $2)",
+      [userId, businessId]
+    );
 
-    try {
-      await client.query("BEGIN");
+    const trialStartedAt = new Date();
+    const trialEndsAt = new Date(trialStartedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-      try {
-      await client.query(
-        `INSERT INTO businesses (id, name, industry)
-         VALUES ($1, $2, $3)`,
-        [
-          businessId,
-          businessName.trim(),
-          industry?.trim() || null
-        ]
-      );
+    await client.query(
+      `INSERT INTO subscriptions
+       (id, user_id, plan, status, trial_started_at, trial_ends_at)
+       VALUES ($1, $2, 'pro', 'trialing', $3, $4)`,
+      [createId(), userId, trialStartedAt, trialEndsAt]
+    );
 
-      await client.query(
-        `INSERT INTO users
-         (
-           id,
-           business_id,
-           name,
-           email,
-           password_hash,
-           email_verified,
-           verification_token_hash,
-           verification_expires_at
-         )
-         VALUES ($1, $2, $3, $4, $5, ${process.env.FREE_TESTING_MODE === "true" ? "TRUE" : "FALSE"}, $6, $7)`,
-        [
-          userId,
-          businessId,
-          name.trim(),
-          normalizedEmail,
-          passwordHash,
-          verificationTokenHash,
-          verificationExpiresAt
-        ]
-      );
+    await client.query(
+      "DELETE FROM signup_email_otps WHERE email = $1",
+      [normalizedEmail]
+    );
 
-      await client.query(
-        `INSERT INTO business_memberships (user_id, business_id)
-         VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-        [userId, businessId]
-      );
+    await client.query("COMMIT");
 
-      const trialStartedAt = new Date();
-      const trialEndsAt = new Date(
-        trialStartedAt.getTime() + 7 * 24 * 60 * 60 * 1000
-      );
-
-      await client.query(
-        `INSERT INTO subscriptions
-         (
-           id,
-           user_id,
-           plan,
-           status,
-           trial_started_at,
-           trial_ends_at
-         )
-         VALUES ($1, $2, 'pro', 'trialing', $3, $4)`,
-        [
-          createId(),
-          userId,
-          trialStartedAt,
-          trialEndsAt
-        ]
-      );
-
-      await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK").catch(() => {});
-        throw error;
-      }
-    } finally {
-      client.release();
-    }
-
-    try {
-      if (process.env.FREE_TESTING_MODE !== "true") {
-        await sendVerificationEmail({
-          to: normalizedEmail,
-          name: name.trim(),
-          token: verificationToken
-        });
-      }
-    } catch (emailError) {
-      console.error(
-        "Verification email send error:",
-        emailError
-      );
-
-      try {
-        await cleanupPendingAccount(
-          userId,
-          businessId
-        );
-      } catch (cleanupError) {
-        console.error(
-          "Pending account cleanup error:",
-          cleanupError
-        );
-      }
-
-      return res.status(503).json({
-        error:
-          "Account could not be created because the verification email could not be sent."
-      });
-    }
+    const user = {
+      id: userId,
+      role: "owner",
+      token_version: 0,
+      business_id: businessId
+    };
 
     return res.status(201).json({
-      message:
-        "Account created. Please check your email and verify your account before signing in.",
-      verificationRequired: true,
+      token: createToken(user, businessId),
       user: {
         id: userId,
         name: name.trim(),
@@ -340,14 +467,15 @@ export async function register(req, res) {
       }
     });
   } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
     console.error("Register error:", error);
-
     return res.status(500).json({
       error: "Registration failed. Please try again."
     });
+  } finally {
+    client.release();
   }
 }
-
 
 export async function resendVerificationEmail(req, res) {
   const client = await pool.connect();
@@ -536,7 +664,7 @@ export async function login(req, res) {
       });
     }
 
-    if (!user.email_verified && process.env.FREE_TESTING_MODE !== "true") {
+    if (!user.email_verified) {
       return res.status(403).json({
         error:
           "Please verify your email before signing in."

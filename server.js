@@ -8,6 +8,8 @@ import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
 import {
   register,
+  requestSignupOtp,
+  verifySignupOtp,
   login,
   authenticate,
   verifyEmail,
@@ -303,6 +305,8 @@ const pdfUpload = multer({
   }
 });
 
+app.post("/api/auth/send-otp", authLimiter, requestSignupOtp);
+app.post("/api/auth/verify-otp", authLimiter, verifySignupOtp);
 app.post("/api/auth/register", authLimiter, register);
 app.post("/api/auth/login", authLimiter, login);
 app.post(
@@ -760,6 +764,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
         "- If requested business information is missing, say it has not been provided.\n" +
         "- For simple factual questions, answer directly and concisely.";
     }
+
 
     if (rememberedName) {
       systemInstruction += ` The user's name is "${rememberedName}". Remember this and use it when appropriate.`;
@@ -1295,6 +1300,17 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
 
 async function initializeDatabase() {
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS signup_email_otps (
+      email TEXT PRIMARY KEY,
+      otp_hash TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      resend_after TIMESTAMPTZ,
+      verified_at TIMESTAMPTZ,
+      verification_token_hash TEXT,
+      verification_token_expires_at TIMESTAMPTZ
+    );
+
     CREATE TABLE IF NOT EXISTS businesses (
       id UUID PRIMARY KEY,
       name TEXT NOT NULL,
@@ -1363,6 +1379,9 @@ async function initializeDatabase() {
 
     ALTER TABLE leads
       ADD COLUMN IF NOT EXISTS assigned_to UUID REFERENCES users(id) ON DELETE SET NULL;
+
+    ALTER TABLE leads
+      ADD COLUMN IF NOT EXISTS deal_value NUMERIC(14,2) NOT NULL DEFAULT 0;
 
     CREATE INDEX IF NOT EXISTS idx_leads_assigned_to
       ON leads(business_id, assigned_to);
@@ -1961,61 +1980,85 @@ app.get("/api/sales-reports", authenticate, requirePermission("reports:view"), a
     const businessId = req.user.businessId;
     const role = req.user.role || "owner";
     const userId = req.user.id;
-    const params = [businessId, role, userId];
+    const allowedRanges = ["7d", "30d", "month", "all"];
+    const range = allowedRanges.includes(req.query.range) ? req.query.range : "all";
+    const params = [businessId, role, userId, range];
+
+    const dateFilter = "AND ($4 = 'all' OR created_at >= CASE WHEN $4 = '7d' THEN NOW() - INTERVAL '7 days' WHEN $4 = '30d' THEN NOW() - INTERVAL '30 days' ELSE date_trunc('month', NOW()) END)";
 
     const summary = await pool.query(
-      `SELECT COUNT(*)::int AS total_leads,
-       COUNT(*) FILTER (WHERE pipeline_stage = 'won')::int AS closed_deals,
-       COUNT(*) FILTER (WHERE pipeline_stage NOT IN ('won','lost'))::int AS active_leads,
-       COUNT(*) FILTER (WHERE pipeline_stage = 'lost')::int AS lost_leads
-       FROM leads WHERE business_id = $1
-       AND ($2 <> 'sales' OR assigned_to = $3)`, params
+      "SELECT COUNT(*)::int AS total_leads, " +
+      "COUNT(*) FILTER (WHERE pipeline_stage = 'won')::int AS closed_deals, " +
+      "COUNT(*) FILTER (WHERE pipeline_stage NOT IN ('won','lost'))::int AS active_leads, " +
+      "COUNT(*) FILTER (WHERE pipeline_stage = 'lost')::int AS lost_leads, " +
+      "COALESCE(SUM(deal_value) FILTER (WHERE pipeline_stage = 'won'), 0)::numeric AS total_revenue " +
+      "FROM leads WHERE business_id = $1 AND ($2 <> 'sales' OR assigned_to = $3) " + dateFilter,
+      params
     );
 
     const pipeline = await pool.query(
-      `SELECT pipeline_stage AS stage, COUNT(*)::int AS total
-       FROM leads WHERE business_id = $1
-       AND ($2 <> 'sales' OR assigned_to = $3)
-       GROUP BY pipeline_stage ORDER BY pipeline_stage`, params
+      "SELECT pipeline_stage AS stage, COUNT(*)::int AS total " +
+      "FROM leads WHERE business_id = $1 AND ($2 <> 'sales' OR assigned_to = $3) " + dateFilter +
+      " GROUP BY pipeline_stage ORDER BY pipeline_stage",
+      params
+    );
+
+    const monthly = await pool.query(
+      "SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS month, " +
+      "COALESCE(SUM(deal_value), 0)::numeric AS revenue " +
+      "FROM leads WHERE business_id = $1 AND pipeline_stage = 'won' " +
+      "AND ($2 <> 'sales' OR assigned_to = $3) " + dateFilter +
+      " GROUP BY date_trunc('month', created_at) ORDER BY date_trunc('month', created_at)",
+      params
     );
 
     let employees = [];
     if (["owner", "admin", "manager"].includes(role)) {
       const team = await pool.query(
-        `SELECT u.id, u.name, COUNT(l.id)::int AS total_leads,
-         COUNT(l.id) FILTER (WHERE l.pipeline_stage = 'won')::int AS closed_deals
-         FROM users u LEFT JOIN leads l
-         ON l.business_id = u.business_id AND l.assigned_to = u.id
-         WHERE u.business_id = $1 AND u.role = 'sales' AND u.is_active = TRUE
-         GROUP BY u.id, u.name ORDER BY total_leads DESC, u.name`, [businessId]
+        "SELECT u.id, u.name, COUNT(l.id)::int AS total_leads, " +
+        "COUNT(l.id) FILTER (WHERE l.pipeline_stage = 'won')::int AS closed_deals, " +
+        "COALESCE(SUM(l.deal_value) FILTER (WHERE l.pipeline_stage = 'won'), 0)::numeric AS revenue " +
+        "FROM users u LEFT JOIN leads l ON l.business_id = u.business_id " +
+        "AND l.assigned_to = u.id " +
+        "AND ($2 = 'all' OR l.created_at >= CASE WHEN $2 = '7d' THEN NOW() - INTERVAL '7 days' WHEN $2 = '30d' THEN NOW() - INTERVAL '30 days' ELSE date_trunc('month', NOW()) END) " +
+        "WHERE u.business_id = $1 AND u.role = 'sales' AND u.is_active = TRUE " +
+        "GROUP BY u.id, u.name ORDER BY total_leads DESC, u.name",
+        [businessId, range]
       );
       employees = team.rows.map(x => ({
-        id: x.id, name: x.name, total_leads: Number(x.total_leads),
+        id: x.id,
+        name: x.name,
+        total_leads: Number(x.total_leads),
         closed_deals: Number(x.closed_deals),
+        revenue: Number(x.revenue || 0),
         conversion_rate: Number(x.total_leads)
-          ? Number((x.closed_deals * 100 / x.total_leads).toFixed(1)) : 0
+          ? Number((Number(x.closed_deals) * 100 / Number(x.total_leads)).toFixed(1)) : 0
       }));
     }
 
     const r = summary.rows[0] || {};
     const total = Number(r.total_leads || 0);
     const won = Number(r.closed_deals || 0);
+
     res.json({
       success: true,
       report: {
-        total_leads: total, closed_deals: won,
+        total_leads: total,
+        closed_deals: won,
         active_leads: Number(r.active_leads || 0),
         lost_leads: Number(r.lost_leads || 0),
+        total_revenue: Number(r.total_revenue || 0),
         conversion_rate: total ? Number((won * 100 / total).toFixed(1)) : 0,
-        pipeline: pipeline.rows.map(x => ({stage: x.stage, total: Number(x.total)})),
+        pipeline: pipeline.rows.map(x => ({ stage: x.stage, total: Number(x.total) })),
+        monthly_revenue: monthly.rows.map(x => ({ month: x.month, revenue: Number(x.revenue || 0) })),
         employees
       }
     });
   } catch (error) {
     console.error("Sales report error:", error);
-    res.status(500).json({error: "Could not load sales report."});
+    res.status(500).json({ error: "Could not load sales report." });
   }
-});
+});;
 
 // Read the same subscription and daily usage records used by AI quota enforcement.
 app.get("/api/ai-quota", authenticate, async (req, res) => {

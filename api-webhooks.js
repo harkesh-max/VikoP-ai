@@ -127,7 +127,11 @@ function sendSignedWebhook(endpoint, secret, eventId, eventType, payload) {
           "X-VikoP-Timestamp": timestamp,
           "X-VikoP-Signature": `sha256=${signature}`
         },
-        lookup: (_hostname, _options, callback) => {
+        lookup: (_hostname, lookupOptions, callback) => {
+          if (lookupOptions?.all) {
+            callback(null, addresses);
+            return;
+          }
           const chosen = addresses[0];
           callback(null, chosen.address, chosen.family);
         }

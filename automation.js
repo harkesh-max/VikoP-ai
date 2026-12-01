@@ -172,12 +172,13 @@ Lead: ${JSON.stringify({
         const status = STATUSES.has(parsed.status) ? parsed.status : lead.status;
         const stage = STAGES.has(parsed.pipeline_stage) ? parsed.pipeline_stage : lead.pipeline_stage;
         const reason = String(parsed.reason || "AI lead assessment").slice(0, 500);
+        const updatedNotes = lead.notes
+          ? `${lead.notes}\n[AI qualification] ${reason}`
+          : `[AI qualification] ${reason}`;
         await pool.query(
-          `UPDATE leads SET status=$1,pipeline_stage=$2,
-           notes=CONCAT(COALESCE(notes,''), CASE WHEN COALESCE(notes,'')='' THEN '' ELSE E'\\n' END,
-           '[AI qualification] ', $3),updated_at=NOW()
+          `UPDATE leads SET status=$1,pipeline_stage=$2,notes=$3,updated_at=NOW()
            WHERE id=$4 AND business_id=$5`,
-          [status, stage, reason, leadId, businessId]
+          [status, stage, updatedNotes, leadId, businessId]
         );
         resultData = { status, pipeline_stage: stage, reason };
       } else {

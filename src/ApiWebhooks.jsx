@@ -14,6 +14,7 @@ export default function ApiWebhooks({ token }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [webhookCreating, setWebhookCreating] = useState(false);
 
   const headers = {
     "Content-Type": "application/json",
@@ -89,15 +90,24 @@ export default function ApiWebhooks({ token }) {
   }
 
   async function createWebhook(event) {
-    event.preventDefault();
+    event?.preventDefault?.();
+    if (webhookCreating) return;
+
     setError("");
     setMessage("");
     setSecret("");
+
+    if (!endpoint.trim()) {
+      setError("Enter an HTTPS endpoint URL.");
+      return;
+    }
+
+    setWebhookCreating(true);
     try {
       const data = await request("/business/webhooks", {
         method: "POST",
         body: JSON.stringify({
-          endpointUrl: endpoint,
+          endpointUrl: endpoint.trim(),
           events: ["lead.created"]
         })
       });
@@ -105,7 +115,11 @@ export default function ApiWebhooks({ token }) {
       setSecret(data.secret);
       setMessage("Webhook created. Copy its signing secret now; it will not be shown again.");
       await loadAll();
-    } catch (err) { setError(err.message); }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setWebhookCreating(false);
+    }
   }
 
   async function revokeKey(id) {
@@ -216,7 +230,7 @@ export default function ApiWebhooks({ token }) {
               ? `Expires: ${new Date(key.expires_at).toLocaleDateString()}` : "No expiry"}</small>
             {key.last_used_at && <p><small>Last used: {new Date(key.last_used_at).toLocaleString()}</small></p>}
           </div>
-          {!key.revoked_at && <button type="button" onClick={() => revokeKey(key.id)}>Revoke</button>}
+          {!key.revoked_at && <button className="danger-action-button" type="button" onClick={() => revokeKey(key.id)}>Revoke</button>}
         </article>
       ))}
 
@@ -227,7 +241,14 @@ export default function ApiWebhooks({ token }) {
         <label className="business-form-label">HTTPS endpoint URL</label>
         <input type="url" value={endpoint} onChange={e => setEndpoint(e.target.value)}
           required placeholder="https://your-server.com/webhooks/vikop" />
-        <button className="primary-business-button" type="submit">Create Webhook</button>
+        <button
+          className="primary-business-button"
+          type="button"
+          onClick={() => createWebhook()}
+          disabled={webhookCreating}
+        >
+          {webhookCreating ? "Creating..." : "Create Webhook"}
+        </button>
       </form>
 
       {webhooks.length === 0 && <p>No webhooks configured yet.</p>}
@@ -239,10 +260,10 @@ export default function ApiWebhooks({ token }) {
             <small>{hook.is_active ? "Active" : "Disabled"}</small>
           </div>
           <div>
-            <button type="button" onClick={() => toggleWebhook(hook)}>
+            <button className={hook.is_active ? "danger-action-button" : "workspace-action-button"} type="button" onClick={() => toggleWebhook(hook)}>
               {hook.is_active ? "Disable" : "Enable"}
             </button>
-            <button type="button" onClick={() => deleteWebhook(hook.id)}>Delete</button>
+            <button className="danger-action-button" type="button" onClick={() => deleteWebhook(hook.id)}>Delete</button>
           </div>
         </article>
       ))}

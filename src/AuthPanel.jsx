@@ -12,6 +12,11 @@ export default function AuthPanel({ onLogin }) {
   const [message, setMessage] = useState("");
   const [verificationEmail, setVerificationEmail] = useState("");
   const [resendLoading, setResendLoading] = useState(false);
+  const [otp, setOtp] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [verificationToken, setVerificationToken] = useState("");
+  const [otpLoading, setOtpLoading] = useState(false);
 
   async function submit(event) {
     event.preventDefault();
@@ -21,6 +26,11 @@ export default function AuthPanel({ onLogin }) {
     const cleanEmail = email.trim().toLowerCase();
 
     if (mode === "register") {
+      if (!otpVerified || !verificationToken) {
+        setError("Please verify your email OTP before creating your account.");
+        return;
+      }
+
       if (
         !name.trim() ||
         !cleanEmail ||
@@ -66,7 +76,8 @@ export default function AuthPanel({ onLogin }) {
                   email: cleanEmail,
                   password,
                   businessName: businessName.trim(),
-                  industry: industry.trim()
+                  industry: industry.trim(),
+                  verificationToken
                 }
           )
         }
@@ -140,6 +151,78 @@ export default function AuthPanel({ onLogin }) {
       );
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function sendSignupOtp() {
+    setError("");
+    setMessage("");
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError("Please enter a valid email address first.");
+      return;
+    }
+
+    try {
+      setOtpLoading(true);
+      const response = await fetch("/api/auth/send-otp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({ email: cleanEmail })
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.error || "Unable to send OTP.");
+
+      setOtpSent(true);
+      setOtp("");
+      setOtpVerified(false);
+      setVerificationToken("");
+      setMessage(data?.message || "OTP sent. Check your inbox and spam folder.");
+    } catch (err) {
+      setError(err?.message || "Unable to send OTP. Please try again.");
+    } finally {
+      setOtpLoading(false);
+    }
+  }
+
+  async function verifySignupOtp() {
+    setError("");
+    setMessage("");
+
+    try {
+      setOtpLoading(true);
+      const response = await fetch("/api/auth/verify-otp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          otp
+        })
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.error || "OTP verification failed.");
+      if (!data?.verified || !data?.verificationToken) {
+        throw new Error("Verification token was not returned by the server.");
+      }
+
+      setVerificationToken(data.verificationToken);
+      setOtpVerified(true);
+      setMessage("Your email has been verified. You can now create your account.");
+    } catch (err) {
+      setOtpVerified(false);
+      setVerificationToken("");
+      setError(err?.message || "Unable to verify OTP.");
+    } finally {
+      setOtpLoading(false);
     }
   }
 
@@ -227,6 +310,10 @@ export default function AuthPanel({ onLogin }) {
               setError("");
               setMessage("");
               setVerificationEmail("");
+              setOtp("");
+              setOtpSent(false);
+              setOtpVerified(false);
+              setVerificationToken("");
             }}
             disabled={loading}
           >
@@ -241,6 +328,10 @@ export default function AuthPanel({ onLogin }) {
               setError("");
               setMessage("");
               setVerificationEmail("");
+              setOtp("");
+              setOtpSent(false);
+              setOtpVerified(false);
+              setVerificationToken("");
             }}
             disabled={loading}
           >
@@ -290,12 +381,62 @@ export default function AuthPanel({ onLogin }) {
             <input
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setOtp("");
+                setOtpSent(false);
+                setOtpVerified(false);
+                setVerificationToken("");
+                setMessage("");
+                setError("");
+              }}
               placeholder="you@company.com"
               autoComplete="email"
-              disabled={loading}
+              disabled={loading || otpLoading}
             />
           </div>
+
+          {mode === "register" && (
+            <div className="auth-otp-section">
+              <button
+                type="button"
+                className="auth-otp-button"
+                onClick={sendSignupOtp}
+                disabled={loading || otpLoading || otpVerified}
+              >
+                {otpLoading ? "Please wait..." : otpSent ? "Resend OTP" : "Send OTP"}
+              </button>
+
+              {otpSent && !otpVerified && (
+                <div className="auth-otp-verify">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="Enter 6-digit OTP"
+                    disabled={otpLoading || loading}
+                  />
+                  <button
+                    type="button"
+                    className="auth-otp-button"
+                    onClick={verifySignupOtp}
+                    disabled={otpLoading || loading || otp.length !== 6}
+                  >
+                    {otpLoading ? "Verifying..." : "Verify OTP"}
+                  </button>
+                </div>
+              )}
+
+              {otpVerified && (
+                <div className="auth-otp-success" role="status">
+                  ✓ Email verified successfully
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="auth-field">
             <label>Password</label>
@@ -341,7 +482,7 @@ export default function AuthPanel({ onLogin }) {
           <button
             type="submit"
             className="auth-submit"
-            disabled={loading}
+            disabled={loading || (mode === "register" && !otpVerified)}
           >
             {loading
               ? "Please wait..."
