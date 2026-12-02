@@ -1827,6 +1827,27 @@ app.delete("/api/push/subscribe", authenticate, async (req, res) => {
   }
 });
 
+app.get("/api/internal/diagnostics/outbound-ip", async (req, res) => {
+  const secret = process.env.REMINDER_DISPATCH_SECRET;
+  const header = req.get("authorization") || "";
+  const suppliedText = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!secret) return res.status(503).json({ error: "Diagnostic is not configured." });
+  const supplied = Buffer.from(suppliedText);
+  const expected = Buffer.from(secret);
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    return res.status(401).json({ error: "Unauthorized." });
+  }
+  try {
+    const response = await fetch("https://api.ipify.org?format=json", { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error("IP lookup failed");
+    const data = await response.json();
+    if (!data.ip) throw new Error("IP missing");
+    return res.json({ outboundIp: data.ip });
+  } catch {
+    return res.status(502).json({ error: "Outbound IP lookup failed." });
+  }
+});
+
 app.post("/api/internal/reminders/dispatch", async (req, res) => {
   const secret = process.env.REMINDER_DISPATCH_SECRET;
   const header = req.get("authorization") || "";
