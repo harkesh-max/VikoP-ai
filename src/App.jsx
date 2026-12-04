@@ -29,6 +29,25 @@ function getAccountStorageKey(baseKey, user) {
   return accountId ? `${baseKey}:${accountId}` : null;
 }
 
+function getBusinessId(user) {
+  const id = user?.businessId ?? user?.business_id ?? null;
+  return id == null ? null : String(id).trim().toLowerCase();
+}
+
+function getBusinessStorageKey(baseKey, user) {
+  const accountId = getAccountId(user);
+  const businessId = getBusinessId(user);
+  return accountId && businessId
+    ? `${baseKey}:${accountId}:${businessId}`
+    : null;
+}
+
+function getChatStorageKey(baseKey, user) {
+  return getBusinessId(user)
+    ? getBusinessStorageKey(baseKey, user)
+    : getAccountStorageKey(baseKey, user);
+}
+
 function readStoredJson(key, fallback = []) {
   try {
     const saved = localStorage.getItem(key);
@@ -213,6 +232,9 @@ function handleLogin(token, user = null) {
 }
 
 function handleBusinessSwitch(token, user) {
+  accountStorageReadyRef.current = false;
+  businessStorageReadyRef.current = false;
+  setLoadedBusinessId(null);
   handleLogin(token, user);
   try {
     localStorage.setItem("vikop-auth-token", token);
@@ -266,6 +288,9 @@ function logoutBusiness() {
   const accountStorageIdRef = useRef(null);
   const [accountStorageLoaded, setAccountStorageLoaded] = useState(false);
   const [loadedAccountId, setLoadedAccountId] = useState(null);
+  const businessStorageReadyRef = useRef(false);
+  const businessStorageIdRef = useRef(null);
+  const [loadedBusinessId, setLoadedBusinessId] = useState(null);
 
   const [activeChatId, setActiveChatId] = useState(null);
   const [activeBusinessChatId, setActiveBusinessChatId] = useState(null);
@@ -505,10 +530,14 @@ function logoutBusiness() {
 
   useEffect(() => {
     const accountId = getAccountId(authUser);
+    const businessId = getBusinessId(authUser);
 
     setLoadedAccountId(null);
+    setLoadedBusinessId(null);
     accountStorageReadyRef.current = false;
+    businessStorageReadyRef.current = false;
     accountStorageIdRef.current = accountId;
+    businessStorageIdRef.current = businessId;
 
     if (!accountId) {
       setChatMessages([]);
@@ -523,6 +552,8 @@ function logoutBusiness() {
       setBusinessWorkspaceTab("");
       setAccountStorageLoaded(false);
       setLoadedAccountId(null);
+      setLoadedBusinessId(null);
+      businessStorageIdRef.current = null;
       return;
     }
 
@@ -562,62 +593,108 @@ function logoutBusiness() {
       return fallback;
     };
 
+    const businessMigrationKey = `vikop-business-data-migrated:${accountId}`;
+    const aiChatIsolationKey = `vikop-ai-chat-isolated:${accountId}`;
+
+    if (businessId && localStorage.getItem(aiChatIsolationKey) !== "true") {
+      [
+        getAccountStorageKey(CURRENT_CHAT_KEY, authUser),
+        getAccountStorageKey(CHAT_HISTORY_KEY, authUser),
+        getAccountStorageKey(ACTIVE_CHAT_ID_KEY, authUser),
+        CURRENT_CHAT_KEY,
+        CHAT_HISTORY_KEY,
+        ACTIVE_CHAT_ID_KEY
+      ].forEach((key) => {
+        if (key) localStorage.removeItem(key);
+      });
+      localStorage.setItem(aiChatIsolationKey, "true");
+    }
+    const migrateBusinessJson = (businessKey, accountKey, legacyKey, fallback) => {
+      if (!businessKey) return fallback;
+      const saved = localStorage.getItem(businessKey);
+      if (saved !== null) return readStoredJson(businessKey, fallback);
+      if (localStorage.getItem(businessMigrationKey) !== "true") {
+        const oldValue =
+          (accountKey && localStorage.getItem(accountKey)) ??
+          (legacyKey && localStorage.getItem(legacyKey));
+        if (oldValue !== null && oldValue !== undefined) {
+          localStorage.setItem(businessKey, oldValue);
+          return readStoredJson(businessKey, fallback);
+        }
+      }
+      return fallback;
+    };
+    const migrateBusinessValue = (businessKey, accountKey, legacyKey, fallback) => {
+      if (!businessKey) return fallback;
+      const saved = localStorage.getItem(businessKey);
+      if (saved !== null) return saved;
+      if (localStorage.getItem(businessMigrationKey) !== "true") {
+        const oldValue =
+          (accountKey && localStorage.getItem(accountKey)) ??
+          (legacyKey && localStorage.getItem(legacyKey));
+        if (oldValue !== null && oldValue !== undefined) {
+          localStorage.setItem(businessKey, oldValue);
+          return oldValue;
+        }
+      }
+      return fallback;
+    };
+
     const currentChatKey = getAccountStorageKey(
       CURRENT_CHAT_KEY,
       authUser
     );
-    const businessChatKey = getAccountStorageKey(
-      BUSINESS_CHAT_KEY,
-      authUser
-    );
+    const legacyBusinessChatKey = getAccountStorageKey(BUSINESS_CHAT_KEY, authUser);
+    const businessChatKey = getBusinessStorageKey(BUSINESS_CHAT_KEY, authUser);
     const chatHistoryKey = getAccountStorageKey(
       CHAT_HISTORY_KEY,
       authUser
     );
-    const businessHistoryKey = getAccountStorageKey(
-      BUSINESS_HISTORY_KEY,
-      authUser
-    );
-    const businessKnowledgeKey = getAccountStorageKey(
-      "vikop-business-knowledge",
-      authUser
-    );
-    const industryModeKey = getAccountStorageKey(
-      "vikop-industry-mode",
-      authUser
-    );
+    const legacyBusinessHistoryKey = getAccountStorageKey(BUSINESS_HISTORY_KEY, authUser);
+    const businessHistoryKey = getBusinessStorageKey(BUSINESS_HISTORY_KEY, authUser);
+    const legacyBusinessKnowledgeKey = getAccountStorageKey("vikop-business-knowledge", authUser);
+    const businessKnowledgeKey = getBusinessStorageKey("vikop-business-knowledge", authUser);
+    const legacyIndustryModeKey = getAccountStorageKey("vikop-industry-mode", authUser);
+    const industryModeKey = getBusinessStorageKey("vikop-industry-mode", authUser);
 
     setChatMessages(
-      migrateLegacyJson(currentChatKey, CURRENT_CHAT_KEY, [])
+      businessId
+        ? readStoredJson(getChatStorageKey(CURRENT_CHAT_KEY, authUser), [])
+        : migrateLegacyJson(currentChatKey, CURRENT_CHAT_KEY, [])
     );
 
     setBusinessMessages(
-      migrateLegacyJson(businessChatKey, BUSINESS_CHAT_KEY, [])
+      migrateBusinessJson(businessChatKey, legacyBusinessChatKey, BUSINESS_CHAT_KEY, [])
     );
 
     setChatHistory(
-      migrateLegacyJson(chatHistoryKey, CHAT_HISTORY_KEY, [])
+      businessId
+        ? readStoredJson(getChatStorageKey(CHAT_HISTORY_KEY, authUser), [])
+        : migrateLegacyJson(chatHistoryKey, CHAT_HISTORY_KEY, [])
     );
 
     setBusinessHistory(
-      migrateLegacyJson(
+      migrateBusinessJson(
         businessHistoryKey,
+        legacyBusinessHistoryKey,
         BUSINESS_HISTORY_KEY,
         []
       )
     );
 
     setBusinessKnowledge(
-      migrateLegacyValue(
+      migrateBusinessValue(
         businessKnowledgeKey,
+        legacyBusinessKnowledgeKey,
         "vikop-business-knowledge",
         ""
       )
     );
 
     setIndustryMode(
-      migrateLegacyValue(
+      migrateBusinessValue(
         industryModeKey,
+        legacyIndustryModeKey,
         "vikop-industry-mode",
         "general"
       )
@@ -642,11 +719,13 @@ function logoutBusiness() {
     );
 
     const savedChatId = readStoredJson(
-      getAccountStorageKey(ACTIVE_CHAT_ID_KEY, authUser),
+      getChatStorageKey(ACTIVE_CHAT_ID_KEY, authUser),
       null
     );
-    const savedBusinessChatId = readStoredJson(
+    const savedBusinessChatId = migrateBusinessJson(
+      getBusinessStorageKey(ACTIVE_BUSINESS_CHAT_ID_KEY, authUser),
       getAccountStorageKey(ACTIVE_BUSINESS_CHAT_ID_KEY, authUser),
+      null,
       null
     );
 
@@ -659,6 +738,11 @@ function logoutBusiness() {
         : null
     );
 
+    if (businessId && localStorage.getItem(businessMigrationKey) !== "true") {
+      localStorage.setItem(businessMigrationKey, "true");
+    }
+    businessStorageReadyRef.current = Boolean(businessId);
+    setLoadedBusinessId(businessId);
     accountStorageReadyRef.current = true;
     setLoadedAccountId(accountId);
     setAccountStorageLoaded(true);
@@ -684,28 +768,39 @@ function logoutBusiness() {
         businessWorkspaceTab
       );
       localStorage.setItem(
-        getAccountStorageKey(ACTIVE_CHAT_ID_KEY, authUser),
+        getChatStorageKey(ACTIVE_CHAT_ID_KEY, authUser),
         JSON.stringify(activeChatId)
       );
-      localStorage.setItem(
-        getAccountStorageKey(ACTIVE_BUSINESS_CHAT_ID_KEY, authUser),
-        JSON.stringify(activeBusinessChatId)
-      );
+      if (
+        businessStorageReadyRef.current &&
+        loadedBusinessId === getBusinessId(authUser) &&
+        businessStorageIdRef.current === getBusinessId(authUser)
+      ) {
+        localStorage.setItem(
+          getBusinessStorageKey(ACTIVE_BUSINESS_CHAT_ID_KEY, authUser),
+          JSON.stringify(activeBusinessChatId)
+        );
+      }
     } catch (error) {
       console.error("Workspace state save failed:", error);
     }
   }, [
     accountStorageLoaded, loadedAccountId, authUser, appMode,
-    businessWorkspaceTab, activeChatId, activeBusinessChatId
+    businessWorkspaceTab, activeChatId, activeBusinessChatId,
+    loadedBusinessId
   ]);
 
   useEffect(() => {
-    const key = getAccountStorageKey(CURRENT_CHAT_KEY, authUser);
+    const key = getChatStorageKey(CURRENT_CHAT_KEY, authUser);
 
     if (
       !accountStorageLoaded ||
       loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
+      (getBusinessId(authUser) &&
+        (!businessStorageReadyRef.current ||
+         loadedBusinessId !== getBusinessId(authUser) ||
+         businessStorageIdRef.current !== getBusinessId(authUser))) ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
     ) {
@@ -720,12 +815,15 @@ function logoutBusiness() {
   }, [chatMessages, authUser, loadedAccountId]);
 
   useEffect(() => {
-    const key = getAccountStorageKey(BUSINESS_CHAT_KEY, authUser);
+    const key = getBusinessStorageKey(BUSINESS_CHAT_KEY, authUser);
 
     if (
       !accountStorageLoaded ||
       loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
+      !businessStorageReadyRef.current ||
+      loadedBusinessId !== getBusinessId(authUser) ||
+      businessStorageIdRef.current !== getBusinessId(authUser) ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
     ) {
@@ -737,10 +835,10 @@ function logoutBusiness() {
     } catch (error) {
       console.error("Business chat save failed:", error);
     }
-  }, [businessMessages, authUser, loadedAccountId]);
+  }, [businessMessages, authUser, loadedAccountId, loadedBusinessId]);
 
   useEffect(() => {
-    const key = getAccountStorageKey(
+    const key = getBusinessStorageKey(
       "vikop-business-knowledge",
       authUser
     );
@@ -749,6 +847,9 @@ function logoutBusiness() {
       !accountStorageLoaded ||
       loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
+      !businessStorageReadyRef.current ||
+      loadedBusinessId !== getBusinessId(authUser) ||
+      businessStorageIdRef.current !== getBusinessId(authUser) ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
     ) {
@@ -756,10 +857,10 @@ function logoutBusiness() {
     }
 
     localStorage.setItem(key, businessKnowledge);
-  }, [businessKnowledge, authUser, loadedAccountId]);
+  }, [businessKnowledge, authUser, loadedAccountId, loadedBusinessId]);
 
   useEffect(() => {
-    const key = getAccountStorageKey(
+    const key = getBusinessStorageKey(
       "vikop-industry-mode",
       authUser
     );
@@ -768,6 +869,9 @@ function logoutBusiness() {
       !accountStorageLoaded ||
       loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
+      !businessStorageReadyRef.current ||
+      loadedBusinessId !== getBusinessId(authUser) ||
+      businessStorageIdRef.current !== getBusinessId(authUser) ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
     ) {
@@ -775,7 +879,7 @@ function logoutBusiness() {
     }
 
     localStorage.setItem(key, industryMode);
-  }, [industryMode, authUser, loadedAccountId]);
+  }, [industryMode, authUser, loadedAccountId, loadedBusinessId]);
 
 
   useEffect(() => {
@@ -785,12 +889,16 @@ function logoutBusiness() {
   }, [appMode, authToken]);
 
   useEffect(() => {
-    const key = getAccountStorageKey(CHAT_HISTORY_KEY, authUser);
+    const key = getChatStorageKey(CHAT_HISTORY_KEY, authUser);
 
     if (
       !accountStorageLoaded ||
       loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
+      (getBusinessId(authUser) &&
+        (!businessStorageReadyRef.current ||
+         loadedBusinessId !== getBusinessId(authUser) ||
+         businessStorageIdRef.current !== getBusinessId(authUser))) ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
     ) {
@@ -801,7 +909,7 @@ function logoutBusiness() {
   }, [chatHistory, authUser, loadedAccountId]);
 
   useEffect(() => {
-    const key = getAccountStorageKey(
+    const key = getBusinessStorageKey(
       BUSINESS_HISTORY_KEY,
       authUser
     );
@@ -810,6 +918,9 @@ function logoutBusiness() {
       !accountStorageLoaded ||
       loadedAccountId !== getAccountId(authUser) ||
       !accountStorageReadyRef.current ||
+      !businessStorageReadyRef.current ||
+      loadedBusinessId !== getBusinessId(authUser) ||
+      businessStorageIdRef.current !== getBusinessId(authUser) ||
       !key ||
       accountStorageIdRef.current !== getAccountId(authUser)
     ) {
@@ -820,10 +931,23 @@ function logoutBusiness() {
       key,
       JSON.stringify(businessHistory)
     );
-  }, [businessHistory, authUser, loadedAccountId]);
+  }, [businessHistory, authUser, loadedAccountId, loadedBusinessId]);
 
   useEffect(() => {
-    if (!accountStorageLoaded || messages.length === 0) return;
+    const accountId = getAccountId(authUser);
+    const businessId = getBusinessId(authUser);
+
+    if (
+      !accountStorageLoaded ||
+      loadedAccountId !== accountId ||
+      !accountStorageReadyRef.current ||
+      accountStorageIdRef.current !== accountId ||
+      (businessId &&
+        (!businessStorageReadyRef.current ||
+         loadedBusinessId !== businessId ||
+         businessStorageIdRef.current !== businessId)) ||
+      messages.length === 0
+    ) return;
 
     const safeMessages = messages.map((message) => ({
       ...message,
@@ -872,7 +996,7 @@ attachments: Array.isArray(message.attachments)
     }
   }, [
     messages, appMode, activeChatId, activeBusinessChatId,
-    accountStorageLoaded
+    accountStorageLoaded, authUser, loadedAccountId, loadedBusinessId
   ]);
 
   function newChat() {
