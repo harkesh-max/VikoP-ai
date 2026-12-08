@@ -1147,10 +1147,17 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
             const errorText = await geminiResponse.text();
             const status = geminiResponse.status;
 
-            if (![429, 500, 502, 503, 504].includes(status) || attempt === 2) {
+            if (![429, 500, 502, 503, 504].includes(status)) {
               throw new Error(
                 `Gemini API error (${status}): ${errorText.slice(0, 500)}`
               );
+            }
+
+            if (attempt === 2) {
+              console.warn(
+                "Primary Gemini model unavailable; trying fallback model gemini-3.5-flash-lite"
+              );
+              break;
             }
 
             console.warn(`Gemini retry ${attempt + 1} after HTTP ${status}`);
@@ -1167,7 +1174,28 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
         }
 
         if (!geminiResponse?.ok) {
-          throw new Error("Gemini request failed after retries.");
+          const fallbackResponse = await fetch(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": process.env.GEMINI_API_KEY
+              },
+              body: payload,
+              signal: controller.signal
+            }
+          );
+
+          if (!fallbackResponse.ok) {
+            const fallbackErrorText = await fallbackResponse.text();
+            throw new Error(
+              `Gemini fallback API error (${fallbackResponse.status}): ${fallbackErrorText.slice(0, 500)}`
+            );
+          }
+
+          geminiResponse = fallbackResponse;
+          console.warn("Gemini fallback model gemini-3.5-flash-lite selected");
         }
 
         if (!geminiResponse.body) {
