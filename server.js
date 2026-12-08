@@ -1127,24 +1127,47 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       const timeout = setTimeout(() => controller.abort(), 30000);
 
       try {
-        geminiResponse = await fetch(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": process.env.GEMINI_API_KEY
-            },
-            body: payload,
-            signal: controller.signal
-          }
-        );
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            geminiResponse = await fetch(
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse",
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "x-goog-api-key": process.env.GEMINI_API_KEY
+                },
+                body: payload,
+                signal: controller.signal
+              }
+            );
 
-        if (!geminiResponse.ok) {
-          const errorText = await geminiResponse.text();
-          throw new Error(
-            `Gemini API error (${geminiResponse.status}): ${errorText.slice(0, 500)}`
+            if (geminiResponse.ok) break;
+
+            const errorText = await geminiResponse.text();
+            const status = geminiResponse.status;
+
+            if (![429, 500, 502, 503, 504].includes(status) || attempt === 2) {
+              throw new Error(
+                `Gemini API error (${status}): ${errorText.slice(0, 500)}`
+              );
+            }
+
+            console.warn(`Gemini retry ${attempt + 1} after HTTP ${status}`);
+          } catch (error) {
+            if (error?.name === "AbortError" || attempt === 2) throw error;
+            if (!/Gemini API error \((429|500|502|503|504)\)/.test(error?.message || "")) {
+              throw error;
+            }
+          }
+
+          await new Promise((resolve) =>
+            setTimeout(resolve, 1000 * (attempt + 1))
           );
+        }
+
+        if (!geminiResponse?.ok) {
+          throw new Error("Gemini request failed after retries.");
         }
 
         if (!geminiResponse.body) {
