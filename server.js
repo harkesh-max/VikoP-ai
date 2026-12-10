@@ -1147,7 +1147,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       let lastError = null;
 
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 30000);
+      const timeout = setTimeout(() => controller.abort(), 90000);
 
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
