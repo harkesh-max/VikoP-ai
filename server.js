@@ -894,6 +894,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       : JSON.stringify({
           system_instruction: { parts: [{ text: systemInstruction }] },
           contents,
+          tools: [{ google_search: {} }],
           generationConfig: { temperature: 0.7 }
         });
 
