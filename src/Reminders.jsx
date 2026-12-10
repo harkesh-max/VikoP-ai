@@ -445,7 +445,7 @@ export default function Reminders({ token, onClose }) {
                     {item.status === "pending" ?
                       <button onClick={() => changeStatus(item, "completed")}>✓ Complete</button> :
                       <button onClick={() => changeStatus(item, "pending")}>↺ Reopen</button>}
-                    <button onClick={() => editReminder(item)}>✎ Edit</button>
+                    <button type="button" onClick={() => editReminder(item)}>✎ Edit</button>
                     <button className="delete" onClick={() => setDeleteTarget(item)}>Delete</button>
                   </div>}
                 </article>
