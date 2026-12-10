@@ -693,7 +693,8 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
     attachments = [],
     businessKnowledge = "",
     industryMode = "",
-    businessMode = false
+    businessMode = false,
+    timeZone = "UTC"
   } = req.body;
 
   let usageReserved = false;
@@ -741,7 +742,20 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       }
     }
 
+    let clientTimeZone = "UTC";
+    try {
+      if (typeof timeZone === "string" && timeZone.trim()) {
+        new Intl.DateTimeFormat("en-US", { timeZone });
+        clientTimeZone = timeZone;
+      }
+    } catch {}
+    const currentDateTime = new Intl.DateTimeFormat("en-US", {
+      timeZone: clientTimeZone,
+      dateStyle: "full",
+      timeStyle: "long"
+    }).format(new Date());
     let systemInstruction =
+      "CURRENT DATE AND TIME (client timezone " + clientTimeZone + "): " + currentDateTime + ". Use this as the current date and time; never assume an older date. " +
       "You are VikoAI. You have access to the complete conversation history in context. " +
       "Always carefully read the previous messages before answering. " +
       "Never claim that you do not know something if it is clearly present in the history. " +

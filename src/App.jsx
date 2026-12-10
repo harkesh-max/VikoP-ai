@@ -1543,7 +1543,8 @@ attachments: Array.isArray(message.attachments)
           attachments: attachmentsForRequest,
           businessKnowledge: appMode === "business" ? businessKnowledge : "",
           industryMode: appMode === "business" ? industryMode : "",
-          businessMode: appMode === "business"
+          businessMode: appMode === "business",
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
         })
       });
 
