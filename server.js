@@ -982,7 +982,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       : JSON.stringify({
           system_instruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: { temperature: 0.7 }
+          generationConfig: { temperature: 0.2 }
         });
 
     let pdfPayload = null;
