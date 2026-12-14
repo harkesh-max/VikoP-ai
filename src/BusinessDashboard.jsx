@@ -23,6 +23,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
   const [documentResult, setDocumentResult] = useState("");
   const [webQuery, setWebQuery] = useState("");
   const [webResult, setWebResult] = useState("");
+  const [webSources, setWebSources] = useState([]);
   const [pdfFile, setPdfFile] = useState(null);
   const [pdfQuestion, setPdfQuestion] = useState("");
   const [pdfResult, setPdfResult] = useState("");
@@ -641,6 +642,7 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
       setLoading(true);
       setError("");
       setWebResult("");
+      setWebSources([]);
 
       const response = await fetch(`${API}/ai/business-web-search`, {
         method: "POST",
@@ -657,6 +659,26 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
       }
 
       setWebResult(data.result || "");
+      const sourceChunks = data.groundingMetadata?.groundingChunks || [];
+      const sources = sourceChunks.flatMap((chunk) => {
+        const uri = chunk.web?.uri;
+        if (!uri) return [];
+        try {
+          const parsed = new URL(uri);
+          if (!["http:", "https:"].includes(parsed.protocol)) return [];
+          return [{
+            title: chunk.web.title?.trim() || parsed.hostname,
+            uri: parsed.href
+          }];
+        } catch {
+          return [];
+        }
+      });
+      setWebSources(
+        sources.filter((source, index, all) =>
+          all.findIndex((item) => item.uri === source.uri) === index
+        )
+      );
     } catch (err) {
       setError(err.message);
     } finally {
@@ -1283,6 +1305,24 @@ export default function BusinessDashboard({ token, onClose, onBusinessSwitch, in
             <div className="ai-result">
               <h4>Research Result</h4>
               <p>{webResult}</p>
+              <h4>Sources</h4>
+              {webSources.length > 0 ? (
+                <ul>
+                  {webSources.map((source, index) => (
+                    <li key={source.uri + index}>
+                      <a
+                        href={source.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {source.title}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p>Source links were not returned for this search.</p>
+              )}
             </div>
           )}
         </div>
