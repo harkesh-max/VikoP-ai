@@ -65,8 +65,9 @@ async function searchDuckDuckGo(query) {
 
   const results = [];
   const officialDomains = [
-    "gov.in", "nic.in", "rbi.org.in", "pib.gov.in",
-    "mospi.gov.in", "mha.gov.in", "mea.gov.in",
+    "gov.in", "nic.in", "eci.gov.in", "rbi.org.in",
+    "pib.gov.in", "mospi.gov.in", "mha.gov.in", "mea.gov.in",
+    "nseindia.com", "bseindia.com", "sec.gov", "sebi.gov.in",
     "mohfw.gov.in", "niti.gov.in", "data.gov.in",
     "indiabudget.gov.in", "egazette.nic.in",
     "gov.uk", "gov.au", "gov.ca", "gc.ca",
@@ -112,10 +113,205 @@ async function searchDuckDuckGo(query) {
     } catch {}
   }
 
-  return results.sort((a, b) => Number(b.isOfficial) - Number(a.isOfficial));
+  const stopWords = new Set([
+    "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+    "is", "are", "was", "were", "the", "a", "an", "and", "or", "but",
+    "of", "to", "in", "on", "at", "for", "from", "by", "with", "about",
+    "latest", "current", "today", "please", "tell", "explain", "give", "me"
+  ]);
+  const terms = [...new Set(
+    String(query).toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []
+  )].filter(term => !stopWords.has(term));
+
+  const queryPhrase = String(query).toLowerCase().replace(/\s+/g, " ").trim();
+
+  for (const item of results) {
+    const title = String(item.title || "").toLowerCase();
+    const snippet = String(item.snippet || "").toLowerCase();
+    const titleMatches = terms.filter(term => title.includes(term)).length;
+    const snippetMatches = terms.filter(term => snippet.includes(term)).length;
+    const phraseMatch = queryPhrase.length >= 8 &&
+      (title.includes(queryPhrase) || snippet.includes(queryPhrase));
+
+    item.relevanceScore =
+      titleMatches * 5 +
+      snippetMatches * 2 +
+      (phraseMatch ? 8 : 0) +
+      (item.isOfficial && titleMatches > 0 ? 8 : 0);
+  }
+
+  return results.sort((a, b) =>
+    b.relevanceScore - a.relevanceScore
+  );
 }
 
 
+
+async function searchBingRSS(query) {
+  const url = new URL("https://www.bing.com/search");
+  url.searchParams.set("format", "rss");
+  url.searchParams.set("q", String(query).trim().slice(0, 500));
+
+  const response = await fetch(url, {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; VikoP-AI/1.0)" },
+    signal: AbortSignal.timeout(10000)
+  });
+
+  if (!response.ok) throw new Error(`Bing search HTTP ${response.status}`);
+
+  const xml = await response.text();
+  const decode = value => value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+
+  const official = [
+    "gov.in", "nic.in", "eci.gov.in", "rbi.org.in", "pib.gov.in",
+    "mospi.gov.in", "nseindia.com", "bseindia.com",
+    "sec.gov", "sebi.gov.in", "gov.uk", "gov.au",
+    "who.int", "un.org", "europa.eu"
+  ];
+
+  const results = [];
+  for (const match of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+    const item = match[1];
+    const title = decode(item.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "");
+    const link = decode(item.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1] || "");
+    const snippet = decode(item.match(/<description[^>]*>([\s\S]*?)<\/description>/i)?.[1] || "");
+
+    try {
+      const parsed = new URL(link);
+      if (!["https:", "http:"].includes(parsed.protocol) ||
+          parsed.username || parsed.password) continue;
+
+      parsed.hash = "";
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+      const isOfficial = official.some(domain =>
+        host === domain || host.endsWith("." + domain)
+      );
+
+      if (!results.some(x => x.url === parsed.href)) {
+        results.push({
+          title: title.slice(0, 250),
+          url: parsed.href,
+          snippet: snippet.slice(0, 1200),
+          isOfficial,
+          relevanceScore: (isOfficial ? 20 : 0)
+        });
+      }
+    } catch {}
+    if (results.length >= 8) break;
+  }
+
+  return results;
+}
+
+async function searchWebWithFallback(query) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const results = await searchDuckDuckGo(query);
+      if (results.length) return results;
+    } catch (error) {
+      console.warn(`DuckDuckGo attempt ${attempt + 1} failed:`, error.message);
+    }
+    if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 600));
+  }
+
+  console.warn("DuckDuckGo unavailable/empty; switching to Bing RSS.");
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const results = await searchBingRSS(query);
+      if (results.length) return results;
+    } catch (error) {
+      console.warn(`Bing attempt ${attempt + 1} failed:`, error.message);
+    }
+    if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 800));
+  }
+
+  console.warn("All live search sources returned no usable results.");
+  return [];
+}
+
+function verifyArithmeticClaims(text) {
+  const evaluate = (source) => {
+    const input = source.replace(/,/g, "").replace(/\s+/g, "")
+      .replace(/×/g, "*").replace(/÷/g, "/");
+    const tokens = input.match(/\d+(?:\.\d+)?|[()+\-*/^]/g) || [];
+    if (!tokens.length || tokens.join("") !== input) return null;
+
+    let i = 0;
+    const primary = () => {
+      if (tokens[i] === "(") {
+        i++;
+        const value = add();
+        if (tokens[i++] !== ")") throw new Error("Parenthesis");
+        return value;
+      }
+      const token = tokens[i++];
+      if (!token || !/^\d+(?:\.\d+)?$/.test(token)) throw new Error("Number");
+      return Number(token);
+    };
+    const power = () => {
+      const base = primary();
+      if (tokens[i] === "^") {
+        i++;
+        return base ** unary();
+      }
+      return base;
+    };
+    const unary = () => {
+      if (tokens[i] === "+") { i++; return unary(); }
+      if (tokens[i] === "-") { i++; return -unary(); }
+      return power();
+    };
+    const multiply = () => {
+      let value = unary();
+      while (tokens[i] === "*" || tokens[i] === "/") {
+        const op = tokens[i++];
+        const right = unary();
+        value = op === "*" ? value * right : value / right;
+      }
+      return value;
+    };
+    const add = () => {
+      let value = multiply();
+      while (tokens[i] === "+" || tokens[i] === "-") {
+        const op = tokens[i++];
+        const right = multiply();
+        value = op === "+" ? value + right : value - right;
+      }
+      return value;
+    };
+
+    const result = add();
+    return i === tokens.length && Number.isFinite(result) ? result : null;
+  };
+
+  const issues = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const first = line.indexOf("=");
+    if (first < 0 || first !== line.lastIndexOf("=")) continue;
+
+    const leftText = line.slice(0, first).replace(/^[\s>*•\-]+/, "").trim();
+    const rightText = line.slice(first + 1).trim();
+
+    if (!/^-?\d[\d,]*(?:\.\d+)?$/.test(rightText)) continue;
+
+    const left = evaluate(leftText);
+    const right = Number(rightText.replace(/,/g, ""));
+    if (left === null || !Number.isFinite(right)) continue;
+
+    const tolerance = 1e-9 * Math.max(1, Math.abs(left), Math.abs(right));
+    if (Math.abs(left - right) > tolerance) {
+      issues.push(line.trim());
+    }
+    if (issues.length >= 10) break;
+  }
+  return issues;
+}
 function isPublicAddress(address) {
   if (isIP(address) === 4) {
     const parts = address.split(".").map(Number);
@@ -174,9 +370,11 @@ async function readSearchResultPage(pageUrl) {
     if (!response.ok || !(response.headers.get("content-type") || "").includes("text/html")) return null;
 
     const html = (await response.text()).slice(0, 300000);
-    const text = html
+    const articleMatch = html.match(/<(article|main)\b[^>]*>([\s\S]*?)<\/\1>/i);
+    const sourceHtml = articleMatch ? articleMatch[2] : html;
+    const text = sourceHtml
       .replace(/<!--[\s\S]*?-->/g, " ")
-      .replace(/<(script|style|noscript|svg)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<(script|style|noscript|svg|nav|header|footer|aside|form)[^>]*>[\s\S]*?<\/\1>/gi, " ")
       .replace(/<[^>]*>/g, " ")
       .replace(/&nbsp;/gi, " ")
       .replace(/&amp;/gi, "&")
@@ -185,14 +383,18 @@ async function readSearchResultPage(pageUrl) {
       .replace(/\s+/g, " ")
       .trim();
 
-    return text.length >= 200 ? text.slice(0, 4000) : null;
+    return text.length >= 200 ? text.slice(0, 6000) : null;
   } catch {
     return null;
   }
 }
 
 function sanitizeAnswerSourceLinks(answer, searchResults) {
-  const allowed = new Set((Array.isArray(searchResults) ? searchResults : []).map(item => {
+  const allowed = new Set((Array.isArray(searchResults) ? searchResults : [])
+    .filter(item => item?.pageRead &&
+      typeof item.pageContent === "string" &&
+      item.pageContent.length >= 200)
+    .map(item => {
     try {
       const url = new URL(item.url);
       url.hash = "";
@@ -1106,12 +1308,38 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
     let webSearchResults = [];
     if (!hasPdfAttachment && !businessMode && message && String(message).trim().length >= 3) {
       try {
-        webSearchResults = await searchDuckDuckGo(String(message));
-        await Promise.all(
-          webSearchResults.slice(0, 4).map(async item => {
-            item.pageContent = await readSearchResultPage(item.url);
-            item.pageRead = Boolean(item.pageContent);
-          })
+        webSearchResults = await searchWebWithFallback(String(message));
+
+        const readPages = async results => {
+          await Promise.all(
+            results.slice(0, 6).map(async item => {
+              item.pageContent = await readSearchResultPage(item.url);
+              item.pageRead = Boolean(item.pageContent);
+            })
+          );
+        };
+
+        await readPages(webSearchResults);
+
+        if (webSearchResults.length && !webSearchResults.some(item => item.pageRead)) {
+          console.warn("Initial search pages unreadable; trying alternate Bing source.");
+          try {
+            const alternateResults = await searchBingRSS(String(message));
+            if (alternateResults.length) {
+              await readPages(alternateResults);
+              if (alternateResults.some(item => item.pageRead)) {
+                webSearchResults = alternateResults;
+              }
+            }
+          } catch (error) {
+            console.warn("Alternate page search failed:", error.message);
+          }
+        }
+
+        webSearchResults.sort((a, b) =>
+          Number(Boolean(b.pageRead)) - Number(Boolean(a.pageRead)) ||
+          Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial)) ||
+          (b.relevanceScore || 0) - (a.relevanceScore || 0)
         );
       } catch (error) {
         console.warn("DuckDuckGo search unavailable:", error.message);
@@ -1135,6 +1363,8 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
         "State the latest verified update or publication date when relevant. " +
         "If sources conflict, compare dates, definitions, populations and status; prioritize the relevant primary record and explain unresolved differences. " +
         "Only say a webpage was read when Page successfully read is YES; otherwise treat its snippet as limited evidence. " +
+        "Answer the user's actual question directly whenever evidence is available. Include verified exact dates, figures, units and reporting periods instead of merely advising the user to visit a website. " +
+        "For every important factual claim, attach the exact readable webpage or document URL that supports that specific claim. Never attach a general homepage or an unrelated source. " +
         "Use only exact supplied URLs as Markdown links, attach each link to the claim it supports, and omit duplicate or irrelevant links. " +
         "Never invent a source title, URL, date, statistic or citation. " +
         "If evidence is insufficient, conflicting or unavailable, clearly say so and do not guess.";
@@ -1575,6 +1805,11 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
           throw new Error("Gemini returned an empty response.");
         }
 
+        const arithmeticIssues = verifyArithmeticClaims(collectedText);
+        const arithmeticAudit = arithmeticIssues.length
+          ? "Independent arithmetic checker found these possible incorrect equations: " + arithmeticIssues.join(" | ") + ". Recalculate and correct them."
+          : "Independent arithmetic checker found no mismatched simple numeric equations. This does not verify symbolic algebra or word-problem reasoning.";
+
         const reviewNeeded =
           String(message || "").trim().length > 12 &&
           !/^(hi|hello|hey|thanks|thank you|ok|okay|bye|good morning|good night)[.!\s]*$/i.test(String(message || "").trim());
@@ -1588,7 +1823,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
               system_instruction: {
                 parts: [{
                   text: systemInstruction +
-                    "\n\nFINAL ANSWER REVIEW: Audit every factual claim in the draft against the supplied web evidence. For each important claim, identify whether it is supported by readable page content, limited search snippet, or no evidence. Treat snippets as weak evidence and never present snippet-only facts as fully verified. Check that each citation URL directly supports the specific claim it is attached to; prefer relevant primary official sources over secondary reporting. An official-domain label alone does not prove the page is relevant or authoritative. Verify dates, reporting periods, units, denominators, and announcement-versus-approval-versus-implementation status. Recalculate mathematical results independently. Correct identifiable errors and remove or qualify unsupported claims. Do not invent facts, sources, titles, dates or URLs, and do not convert generic homepages into direct report links. If evidence is insufficient or conflicting, explicitly preserve uncertainty. Preserve the user's language and answer style. If the draft is already sound, return it unchanged. Never claim independent verification when evidence does not establish it."
+                    "\n\nINDEPENDENT ARITHMETIC AUDIT: " + arithmeticAudit + "\n\nFINAL ANSWER REVIEW: First compare the draft with the exact original user question: " + JSON.stringify(String(message || "")) + ". Check that the answer directly addresses the user's intent, covers every requested sub-question and constraint, and contains no unrelated filler. If any part is missing or irrelevant, correct the complete answer. Audit every factual claim in the draft against the supplied web evidence. For each important claim, identify whether it is supported by readable page content, limited search snippet, or no evidence. Treat snippets as weak evidence and never present snippet-only facts as fully verified. Require a claim-by-claim evidence check: for each factual sentence, match its cited URL to readable page content and confirm that the page explicitly supports the exact number, entity, date, period and status stated. A URL merely appearing in search results is not evidence. Remove citations that do not support the attached claim; remove or qualify factual claims with no adequate readable evidence. Never cite snippet-only results as verified. Prefer relevant primary official sources over secondary reporting. An official-domain label alone does not prove the page is relevant or authoritative. Verify dates, reporting periods, units, denominators, and announcement-versus-approval-versus-implementation status. Recalculate mathematical results independently. Correct identifiable errors and remove or qualify unsupported claims. Do not invent facts, sources, titles, dates or URLs, and do not convert generic homepages into direct report links. If evidence is insufficient or conflicting, explicitly preserve uncertainty. Preserve the user's language and answer style. If the draft is already sound, return it unchanged. Never claim independent verification when evidence does not establish it."
                 }]
               },
               contents: [
