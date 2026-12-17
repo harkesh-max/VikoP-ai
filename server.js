@@ -1080,6 +1080,11 @@ async function releaseAIRequest(userId) {
   }
 }
 
+function isSimpleConversation(message) {
+  const text = String(message || "").trim().toLowerCase();
+  return /^(hi|hello|hey|thanks|thank you|ok|okay|bye|good morning|good afternoon|good evening|good night|can you help me|could you help me|help me|what can you do|who are you|are you there)[.!?\s]*$/i.test(text);
+}
+
 app.post("/chat", chatLimiter, authenticate, async (req, res) => {
   console.log("CHAT request received:", {
     hasMessage: !!req.body?.message,
@@ -1306,7 +1311,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
     }
 
     let webSearchResults = [];
-    if (!hasPdfAttachment && !businessMode && message && String(message).trim().length >= 3) {
+    if (!hasPdfAttachment && !businessMode && message && !isSimpleConversation(message) && String(message).trim().length >= 3) {
       try {
         webSearchResults = await searchWebWithFallback(String(message));
 
@@ -1810,9 +1815,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
           ? "Independent arithmetic checker found these possible incorrect equations: " + arithmeticIssues.join(" | ") + ". Recalculate and correct them."
           : "Independent arithmetic checker found no mismatched simple numeric equations. This does not verify symbolic algebra or word-problem reasoning.";
 
-        const reviewNeeded =
-          String(message || "").trim().length > 12 &&
-          !/^(hi|hello|hey|thanks|thank you|ok|okay|bye|good morning|good night)[.!\s]*$/i.test(String(message || "").trim());
+        const reviewNeeded = String(message || "").trim().length > 12 && !isSimpleConversation(message);
 
         if (reviewNeeded) {
           const reviewController = new AbortController();
@@ -1888,7 +1891,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
         lastError = error;
 
         if (error?.name === "AbortError") {
-          throw new Error("Gemini request timed out after 30 seconds.");
+          throw new Error("Gemini request timed out after 90 seconds.");
         }
 
         throw lastError;
@@ -1908,11 +1911,11 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
 
     if (error?.name === "AbortError") {
       if (!res.headersSent) {
-        return res.status(504).json({ error: "Gemini request timed out after 30 seconds." });
+        return res.status(504).json({ error: "Gemini request timed out after 90 seconds." });
       }
 
       res.write(
-        `data: ${JSON.stringify({ error: "Gemini request timed out after 30 seconds." })}\n\n`
+        `data: ${JSON.stringify({ error: "Gemini request timed out after 90 seconds." })}\n\n`
       );
       return res.end();
     }
