@@ -374,7 +374,7 @@ async function readSearchResultPage(pageUrl) {
     const sourceHtml = articleMatch ? articleMatch[2] : html;
     const text = sourceHtml
       .replace(/<!--[\s\S]*?-->/g, " ")
-      .replace(/<(script|style|noscript|svg|nav|header|footer|aside|form)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<(script|style|noscript|svg|nav|header|footer|aside)[^>]*>[\s\S]*?<\/\1>/gi, " ")
       .replace(/<[^>]*>/g, " ")
       .replace(/&nbsp;/gi, " ")
       .replace(/&amp;/gi, "&")
@@ -721,12 +721,74 @@ app.post(
 );
 app.get("/api/auth/verify-email", verifyEmail);
 
-const { execFile } = await import("child_process");
+const { execFile, spawn } = await import("child_process");
 const { promisify } = await import("util");
 const fs = await import("fs/promises");
 const path = await import("path");
 
+
 const execFileAsync = promisify(execFile);
+
+async function runPythonMathTool(input) {
+  return await new Promise((resolve, reject) => {
+    const child = spawn(process.env.PYTHON_BIN || "python3", [path.join(process.cwd(), "python_math_tool.py")], {
+      cwd: process.cwd(),
+      shell: false,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(value);
+    };
+
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(new Error("Math tool timed out."));
+    }, 8000);
+
+    child.stdout.on("data", chunk => {
+      stdout += chunk.toString();
+      if (stdout.length > 20000) {
+        child.kill("SIGKILL");
+        finish(new Error("Math tool output exceeded limit."));
+      }
+    });
+    child.stderr.on("data", chunk => {
+      stderr = (stderr + chunk.toString()).slice(-2000);
+    });
+    child.on("error", error => finish(error));
+    child.on("close", code => {
+      if (settled) return;
+      if (code !== 0) return finish(new Error("Math tool failed: " + stderr));
+      try {
+        const result = JSON.parse(stdout);
+        if (!result || result.ok !== true) {
+          return finish(new Error(result?.error || "Math tool returned an invalid result."));
+        }
+        finish(null, result.result);
+      } catch {
+        finish(new Error("Math tool returned invalid JSON."));
+      }
+    });
+
+    child.stdin.on("error", error => finish(error));
+    child.stdin.end(JSON.stringify(input));
+  });
+}
+
+function isMathToolRequest(message) {
+  const text = String(message || "").toLowerCase();
+  return /\b(calculate|compute|solve|equation|differentiat(?:e|ion)|derivative|integrat(?:e|ion)|integral|fraction|statistics|mean|median|variance|standard deviation|stdev|square root|square-root|percentage|percent|molarity|moles|stoichiometry|velocity|acceleration|force|kinetic energy|unit conversion|convert|multiply|multiplication|divide|division|factorial)\b/.test(text)
+    || /(?:\d[\d,]*(?:\.\d+)?\s*[\*×÷/^]\s*\d|\d+\s*[-+]\s*\d+\s*=)/.test(text);
+}
+
 
 async function runCurl(args, options = {}) {
   return await execFileAsync("curl", args, {
@@ -1188,7 +1250,14 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
 "Never invent facts, sources, quotations, statistics, or citations. " +
 "Never claim an answer is verified or certain unless it has actually been verified. " +
 "If information is insufficient or uncertain, clearly explain the uncertainty instead of guessing. " +
-"Check the user question carefully and answer all requested parts in a clear, useful, and appropriately detailed manner.";
+"Check the user question carefully and answer all requested parts in a clear, useful, and appropriately detailed manner. " +
+"STRICT FACTUAL MODE: Never fabricate or guess any number, digit, date, name, quotation, source or event. " +
+"If accurate current data is unavailable, explicitly say: \"Mere paas iska current data nahi hai.\" " +
+"Use current date/time from the supplied system context, but never treat it as proof of a current event. " +
+"Use only evidence actually available in the conversation or successfully retrieved readable sources. " +
+"If evidence is missing, incomplete or conflicting, state the limitation clearly instead of filling gaps. " +
+"Before giving calculations or numerical results, independently recalculate step by step and verify units, signs and assumptions. " +
+"Do not claim that a calculation or fact was independently verified unless the relevant check was actually performed.";
 
     if (businessMode) {
       systemInstruction +=
@@ -1383,12 +1452,123 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       throw new Error("GEMINI_API_KEY is missing.");
     }
 
-    const payload = hasPdfAttachment
+
+if (!hasPdfAttachment && !businessMode && isMathToolRequest(message)) {
+  const mathToolDeclaration = {
+    name: "compute",
+    description: "Use restricted local computation for arithmetic, equations, calculus, statistics, fractions, conversions, physics and chemistry.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        operation: { type: "STRING", enum: ["evaluate", "solve", "differentiate", "integrate", "statistics", "fraction", "convert", "physics", "chemistry"] },
+        expression: { type: "STRING" },
+        equation: { type: "STRING" },
+        variable: { type: "STRING", enum: ["x", "y", "z"] },
+        values: { type: "ARRAY", items: { type: "NUMBER" } },
+        numerator: { type: "STRING" },
+        denominator: { type: "STRING" },
+        value: { type: "NUMBER" },
+        from: { type: "STRING" },
+        to: { type: "STRING" },
+        calculation: { type: "STRING", enum: ["velocity", "acceleration", "force", "kinetic_energy", "potential_energy", "density", "moles", "molarity", "dilution", "stoichiometry"] },
+        distance: { type: "NUMBER" },
+        time: { type: "NUMBER" },
+        initial_velocity: { type: "NUMBER" },
+        final_velocity: { type: "NUMBER" },
+        mass: { type: "NUMBER" },
+        acceleration: { type: "NUMBER" },
+        velocity: { type: "NUMBER" },
+        gravity: { type: "NUMBER" },
+        height: { type: "NUMBER" },
+        volume: { type: "NUMBER" },
+        molar_mass: { type: "NUMBER" },
+        moles: { type: "NUMBER" },
+        volume_liters: { type: "NUMBER" },
+        concentration1: { type: "NUMBER" },
+        volume1: { type: "NUMBER" },
+        volume2: { type: "NUMBER" },
+        known_moles: { type: "NUMBER" },
+        product_coefficient: { type: "NUMBER" },
+        reactant_coefficient: { type: "NUMBER" }
+      },
+      required: ["operation"]
+    }
+  };
+
+  systemInstruction +=
+    "\n\nCOMPUTATION TOOL REQUIRED: For math, numerical, physics or chemistry questions, call compute and use its returned result. Physics inputs use SI units; chemistry mass is grams, molar mass g/mol, volume liters and concentration mol/L. Never claim tool verification unless a successful result was returned. Explain formulas and units. If the tool fails, state that clearly and do not guess.";
+
+  try {
+    const toolResponse = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY
+        },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemInstruction }] },
+          contents,
+          tools: [{ function_declarations: [mathToolDeclaration] }],
+          tool_config: { function_calling_config: { mode: "ANY" } },
+          generationConfig: { temperature: 0.0 }
+        }),
+        signal: AbortSignal.timeout(20000)
+      }
+    );
+
+    if (!toolResponse.ok) {
+      throw new Error("Math tool-call request failed: HTTP " + toolResponse.status);
+    }
+
+    const toolData = await toolResponse.json();
+    const candidate = toolData?.candidates?.[0]?.content;
+    const functionCalls = (candidate?.parts || []).filter(
+      part => part?.functionCall?.name === "compute"
+    );
+
+    if (!functionCalls.length || functionCalls.length > 2) {
+      systemInstruction += "\nThe computation tool did not return a usable call. Do not provide an unverified numerical answer.";
+      console.warn("Math tool returned no usable function call.");
+    } else {
+      const responses = [];
+
+      for (const callPart of functionCalls) {
+        try {
+          const result = await runPythonMathTool(callPart.functionCall.args || {});
+          responses.push({
+            functionResponse: {
+              name: "compute",
+              response: { result }
+            }
+          });
+        } catch (toolError) {
+          responses.push({
+            functionResponse: {
+              name: "compute",
+              response: { error: "Local computation failed: " + String(toolError.message).slice(0, 300) }
+            }
+          });
+          systemInstruction += "\nThe local computation failed. Explain the failure and do not invent a result.";
+        }
+      }
+
+      contents.push(candidate);
+      contents.push({ role: "user", parts: responses });
+    }
+  } catch (error) {
+    console.warn("Math tool unavailable:", error.message);
+    systemInstruction += "\nThe computation tool was unavailable. Do not claim a tool-verified result or guess the calculation.";
+  }
+}
+
+const payload = hasPdfAttachment
       ? null
       : JSON.stringify({
           system_instruction: { parts: [{ text: systemInstruction }] },
           contents,
-          generationConfig: { temperature: 0.2, thinkingConfig: { thinkingLevel: "MEDIUM" } }
+          generationConfig: { temperature: 0.0, thinkingConfig: { thinkingLevel: "MEDIUM" } }
         });
 
     let pdfPayload = null;
@@ -1839,7 +2019,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
                   }]
                 }
               ],
-              generationConfig: { temperature: 0.1 }
+              generationConfig: { temperature: 0.0 }
             });
 
             const reviewResponse = await fetch(
