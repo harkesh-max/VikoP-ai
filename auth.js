@@ -211,6 +211,180 @@ async function sendSignupOtpEmail(email, otp) {
   }
 }
 
+
+async function ensurePasswordResetTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS password_reset_otps (
+      email TEXT PRIMARY KEY,
+      otp_hash TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      resend_after TIMESTAMPTZ
+    )
+  `);
+}
+
+function passwordResetOtpHash(email, otp) {
+  return crypto.createHmac("sha256", process.env.JWT_SECRET)
+    .update(`${email}:${otp}`).digest("hex");
+}
+
+async function sendPasswordResetOtpEmail(email, otp) {
+  const apiKey = process.env.BREVO_API_KEY;
+  const senderEmail = process.env.BREVO_SENDER_EMAIL;
+  if (!apiKey || !senderEmail) throw new Error("Brevo email is not configured.");
+
+  const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "api-key": apiKey,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({
+      sender: {
+        name: process.env.BREVO_SENDER_NAME || "VikoP AI",
+        email: senderEmail
+      },
+      to: [{ email }],
+      subject: "Your VikoP AI password reset code",
+      textContent:
+        `Your VikoP AI password reset OTP is: ${otp}\n\n` +
+        "This code expires in 10 minutes. If you did not request this, ignore this email."
+    })
+  });
+
+  if (!response.ok) throw new Error(`Brevo reset email failed (${response.status}).`);
+}
+
+export async function requestPasswordReset(req, res) {
+  try {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Please enter a valid email address." });
+    }
+
+    await ensurePasswordResetTable();
+
+    const user = await pool.query(
+      "SELECT id FROM users WHERE email = $1 AND is_active = TRUE",
+      [email]
+    );
+
+    if (user.rows.length) {
+      const previous = await pool.query(
+        "SELECT resend_after FROM password_reset_otps WHERE email = $1",
+        [email]
+      );
+
+      if (previous.rows[0]?.resend_after &&
+          new Date(previous.rows[0].resend_after).getTime() > Date.now()) {
+        return res.json({
+          message: "If an account exists, a reset code has been sent. Please check your inbox and spam folder."
+        });
+      }
+
+      const otp = crypto.randomInt(100000, 1000000).toString();
+      await sendPasswordResetOtpEmail(email, otp);
+
+      await pool.query(
+        `INSERT INTO password_reset_otps
+          (email, otp_hash, expires_at, attempts, resend_after)
+         VALUES ($1, $2, NOW() + INTERVAL '10 minutes', 0, NOW() + INTERVAL '60 seconds')
+         ON CONFLICT (email) DO UPDATE SET
+          otp_hash = EXCLUDED.otp_hash,
+          expires_at = EXCLUDED.expires_at,
+          attempts = 0,
+          resend_after = EXCLUDED.resend_after`,
+        [email, passwordResetOtpHash(email, otp)]
+      );
+    }
+
+    return res.json({
+      message: "If an account exists, a reset code has been sent. Please check your inbox and spam folder."
+    });
+  } catch (error) {
+    console.error("Password reset request error:", error);
+    return res.status(500).json({
+      error: "Unable to send the reset code right now. Please try again."
+    });
+  }
+}
+
+export async function resetPassword(req, res) {
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const otp = String(req.body?.otp || "").trim();
+  const newPassword = String(req.body?.newPassword || "");
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      !/^\d{6}$/.test(otp) || newPassword.length < 8) {
+    return res.status(400).json({
+      error: "Enter a valid email, 6-digit OTP and password of at least 8 characters."
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await ensurePasswordResetTable();
+    await client.query("BEGIN");
+
+    const result = await client.query(
+      "SELECT otp_hash, expires_at, attempts FROM password_reset_otps WHERE email = $1 FOR UPDATE",
+      [email]
+    );
+
+    if (!result.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Invalid or expired reset code. Request a new code." });
+    }
+
+    const record = result.rows[0];
+    if (new Date(record.expires_at).getTime() <= Date.now() || Number(record.attempts) >= 5) {
+      await client.query("DELETE FROM password_reset_otps WHERE email = $1", [email]);
+      await client.query("COMMIT");
+      return res.status(400).json({ error: "Reset code expired or attempt limit reached. Request a new code." });
+    }
+
+    const expected = Buffer.from(record.otp_hash, "hex");
+    const actual = Buffer.from(passwordResetOtpHash(email, otp), "hex");
+    const valid = expected.length === actual.length &&
+      crypto.timingSafeEqual(expected, actual);
+
+    if (!valid) {
+      await client.query(
+        "UPDATE password_reset_otps SET attempts = attempts + 1 WHERE email = $1",
+        [email]
+      );
+      await client.query("COMMIT");
+      return res.status(400).json({ error: "Incorrect reset code." });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    const updated = await client.query(
+      `UPDATE users
+       SET password_hash = $1, token_version = COALESCE(token_version, 0) + 1
+       WHERE email = $2 AND is_active = TRUE
+       RETURNING id`,
+      [passwordHash, email]
+    );
+
+    await client.query("DELETE FROM password_reset_otps WHERE email = $1", [email]);
+    await client.query("COMMIT");
+
+    if (!updated.rows.length) {
+      return res.status(400).json({ error: "Unable to reset this account's password." });
+    }
+
+    return res.json({ message: "Password reset successful. Please log in with your new password." });
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch {}
+    console.error("Password reset error:", error);
+    return res.status(500).json({ error: "Unable to reset password. Please try again." });
+  } finally {
+    client.release();
+  }
+}
+
 export async function requestSignupOtp(req, res) {
   try {
     const email = typeof req.body?.email === "string"

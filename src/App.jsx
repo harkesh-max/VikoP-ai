@@ -257,6 +257,14 @@ function logoutBusiness() {
   const [businessMessages, setBusinessMessages] = useState([]);
 
   const [input, setInput] = useState("");
+  const composerRef = useRef(null);
+  useEffect(() => {
+    const textarea = composerRef.current;
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
+  }, [input]);
+
   const [loading, setLoading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [pendingSend, setPendingSend] = useState(false);
@@ -2662,18 +2670,18 @@ VikoP Business Assistant</h2>
             </div>
           )}
 
-          <input
-            type="text"
+          <textarea
+            ref={composerRef}
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
                 sendMessage();
               }
             }}
-            placeholder={
-              listening ? "Listening..." : "Ask anything..."
-            }
+            placeholder={listening ? "Listening..." : "Ask anything..."}
           />
         </div>
 

@@ -1,4 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import dns from "node:dns";
+import { parse as parseHtml } from "parse5";
+import { Agent, fetch as undiciFetch } from "undici";
 import { createRequire } from "node:module";
 import ipaddr from "ipaddr.js";
 import { isIP } from "node:net";
@@ -12,6 +15,8 @@ import {
   register,
   requestSignupOtp,
   verifySignupOtp,
+  requestPasswordReset,
+  resetPassword,
   login,
   authenticate,
   verifyEmail,
@@ -32,6 +37,58 @@ const require = createRequire(import.meta.url);
 const webpush = require("web-push");
 
 dotenv.config();
+
+function classifySource(value) {
+  try {
+    const host = new URL(value).hostname.toLowerCase().replace(/^www\./, '');
+    if (host === 'ibja.co' || host.endsWith('.ibja.co')) return 'IBJA industry gold benchmark';
+    if (host === 'mcxindia.com' || host.endsWith('.mcxindia.com')) return 'MCX exchange data';
+    if (host === 'prsindia.org' || host.endsWith('.prsindia.org')) return 'Independent legislative research';
+    if (host.endsWith('.gov.in') || ['nic.in','rbi.org.in','sansad.in','sebi.gov.in'].some(d => host === d || host.endsWith('.'+d))) return 'Indian government or regulator';
+    if (['nseindia.com','bseindia.com'].some(d => host === d || host.endsWith('.' + d))) return 'Indian regulated exchange';
+    const globalBanks = {
+      'federalreserve.gov':'US Federal Reserve','ecb.europa.eu':'European Central Bank',
+      'bankofengland.co.uk':'Bank of England','boj.or.jp':'Bank of Japan',
+      'pbc.gov.cn':'People’s Bank of China','bis.org':'Bank for International Settlements',
+      'imf.org':'International Monetary Fund','worldbank.org':'World Bank',
+      'bankofcanada.ca':'Bank of Canada','rba.gov.au':'Reserve Bank of Australia',
+      'rbnz.govt.nz':'Reserve Bank of New Zealand','mas.gov.sg':'Monetary Authority of Singapore',
+      'snb.ch':'Swiss National Bank','bundesbank.de':'Deutsche Bundesbank',
+      'banque-france.fr':'Banque de France','bcb.gov.br':'Central Bank of Brazil',
+      'banxico.org.mx':'Bank of Mexico','riksbank.se':'Sveriges Riksbank',
+      'norges-bank.no':'Norges Bank'
+    };
+    for (const [domain, name] of Object.entries(globalBanks)) {
+      if (host === domain || host.endsWith('.' + domain)) return name + ' official source';
+    }
+    const officialDomains = {
+      'gov.uk':'UK government official source',
+      'gov.au':'Australian government official source',
+      'gov.ca':'Canadian government official source',
+      'gc.ca':'Canadian government official source',
+      'govt.nz':'New Zealand government official source',
+      'gov.sg':'Singapore government official source',
+      'usa.gov':'US government or regulator',
+      'sec.gov':'US government or regulator',
+      'who.int':'International official source',
+      'un.org':'International official source',
+      'europa.eu':'International official source',
+      'nasa.gov':'US government or regulator'
+    };
+    for (const [domain, name] of Object.entries(officialDomains)) {
+      if (host === domain || host.endsWith('.' + domain)) return name;
+    }
+    return 'Other source';
+  } catch { return 'Other source'; }
+}
+
+
+function isOfficialSource(value) {
+  const type = classifySource(value);
+  return type !== 'Other source' &&
+    !['IBJA industry gold benchmark', 'MCX exchange data',
+      'Independent legislative research'].includes(type);
+}
 
 async function searchDuckDuckGo(query) {
   const url = new URL("https://html.duckduckgo.com/html/");
@@ -64,17 +121,7 @@ async function searchDuckDuckGo(query) {
   }
 
   const results = [];
-  const officialDomains = [
-    "gov.in", "nic.in", "eci.gov.in", "rbi.org.in",
-    "pib.gov.in", "mospi.gov.in", "mha.gov.in", "mea.gov.in",
-    "nseindia.com", "bseindia.com", "sec.gov", "sebi.gov.in",
-    "mohfw.gov.in", "niti.gov.in", "data.gov.in",
-    "indiabudget.gov.in", "egazette.nic.in",
-    "gov.uk", "gov.au", "gov.ca", "gc.ca",
-    "govt.nz", "gov.sg", "usa.gov",
-    "who.int", "nasa.gov", "un.org", "europa.eu",
-    "marvel.com", "thewaltdisneycompany.com"
-  ];
+;
 
   for (let i = 0; i < titles.length && results.length < 8; i++) {
     try {
@@ -91,9 +138,7 @@ async function searchDuckDuckGo(query) {
 
 
       const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
-      const isOfficial = officialDomains.some(domain =>
-        host === domain || host.endsWith("." + domain)
-      );
+      const isOfficial = isOfficialSource(originalUrl);
 
       const originalUrl = finalUrl.href;
       if (results.some(item => item.originalUrl === originalUrl)) continue;
@@ -103,7 +148,8 @@ async function searchDuckDuckGo(query) {
         url: originalUrl,
         originalUrl,
         snippet: (snippets[i] || "").slice(0, 1200),
-        isOfficial
+        isOfficial,
+        sourceType: classifySource(originalUrl)
       });
     } catch {}
   }
@@ -134,14 +180,7 @@ async function searchBingRSS(query) {
     .replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
     .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 
-  const official = [
-    "gov.in", "nic.in", "eci.gov.in", "rbi.org.in", "pib.gov.in",
-    "mospi.gov.in", "nseindia.com", "bseindia.com",
-    "sec.gov", "sebi.gov.in", "gov.uk", "gov.au",
-    "gov.ca", "gc.ca", "govt.nz", "gov.sg", "usa.gov",
-    "who.int", "nasa.gov", "un.org", "europa.eu",
-    "marvel.com", "thewaltdisneycompany.com"
-  ];
+;
 
   const results = [];
   for (const match of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
@@ -157,9 +196,7 @@ async function searchBingRSS(query) {
 
       const originalUrl = parsed.href;
       const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-      const isOfficial = official.some(domain =>
-        host === domain || host.endsWith("." + domain)
-      );
+      const isOfficial = isOfficialSource(originalUrl);
 
       if (!results.some(x => x.originalUrl === originalUrl)) {
         results.push({
@@ -168,6 +205,7 @@ async function searchBingRSS(query) {
           originalUrl,
           snippet: snippet.slice(0, 1200),
           isOfficial,
+          sourceType: classifySource(originalUrl),
         });
       }
     } catch {}
@@ -205,29 +243,51 @@ async function searchWebWithFallback(query) {
     }
   }
 
-  const merged = new Map();
+  const q = String(query || '');
+  const isGoldQuery = /gold|sona|सोना|bullion|22\s*k|24\s*k/i.test(q);
+  const isIndianCurrentAffairs = /india|indian|bharat|भारत/i.test(q)
+    && /news|affairs|headlines|latest|today|yesterday|खबर|समाचार/i.test(q);
+  const isGlobalBankQuery = /central bank|federal reserve|\becb\b|european central bank|bank of england|bank of japan|people.?s bank of china|\bpbo[c]?\b|\bbis\b|\bimf\b|world bank|bank of canada|reserve bank of australia|monetary authority|interest rate|policy rate|repo rate|banking regulation/i.test(q);
+  const extraQuery = isGoldQuery
+    ? 'India gold rate IBJA benchmark MCX gold futures'
+    : isIndianCurrentAffairs
+      ? 'India latest current affairs PIB RBI MoSPI Sansad government announcements'
+      : isGlobalBankQuery
+        ? 'official central bank policy announcements Federal Reserve ECB Bank of England Bank of Japan PBOC BIS IMF'
+        : null;
 
+  // Preserve the existing DDG and Bing results; add targeted coverage.
+  if (extraQuery) {
+    const [d, b] = await Promise.allSettled([
+      searchDuckDuckGo(extraQuery), searchBingRSS(extraQuery)
+    ]);
+    if (d.status === 'fulfilled') ddgResults.push(...d.value);
+    if (b.status === 'fulfilled') bingResults.push(...b.value);
+  }
+
+  const merged = new Map();
   for (const item of [...ddgResults, ...bingResults]) {
     try {
       const parsed = new URL(item.originalUrl || item.url);
-      if (parsed.protocol !== "https:" ||
-          parsed.username || parsed.password) continue;
-
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) continue;
       const originalUrl = parsed.href;
       const dedupeUrl = new URL(originalUrl);
       dedupeUrl.hash = "";
       const key = dedupeUrl.href;
       const previous = merged.get(key);
-
       if (!previous || (item.isOfficial && !previous.isOfficial)) {
         merged.set(key, { ...item, url: originalUrl, originalUrl });
       }
     } catch {}
   }
 
-  const results = [...merged.values()].sort((a, b) =>
-    Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial))
-  ).slice(0, 12);
+  const results = [...merged.values()].sort((a, b) => {
+    if (isGoldQuery) {
+      const rank = x => x.sourceType?.startsWith('IBJA') ? 3 : x.sourceType?.startsWith('MCX') ? 2 : 0;
+      return rank(b) - rank(a) || Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial));
+    }
+    return Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial));
+  }).slice(0, 12);
 
   console.log(
     `Search sources: DDG ${ddgResults.length}, Bing ${bingResults.length}, merged ${results.length}`
@@ -258,6 +318,181 @@ function isSafeSourceUrl(value) {
   } catch {
     return null;
   }
+}
+
+
+const livePageAgent = new Agent({
+  connect: {
+    lookup(host, options, callback) {
+      dns.lookup(host, { all: true, verbatim: true }, (error, addresses) => {
+        if (error) return callback(error);
+        try {
+          if (!addresses.length || addresses.some(x => ipaddr.parse(x.address).range() !== "unicast"))
+            return callback(new Error("Blocked non-public IP"));
+          if (options?.all) return callback(null, addresses);
+          callback(null, addresses[0].address, addresses[0].family);
+        } catch { callback(new Error("Blocked invalid IP")); }
+      });
+    }
+  }
+});
+
+function extractLiveArticlePage(html) {
+  const doc = parseHtml(html);
+  const ignored = new Set(["script","style","noscript","svg","nav","footer","header","aside","form","button"]);
+  const attrs = n => Object.fromEntries((n.attrs || []).map(a => [a.name.toLowerCase(), a.value]));
+  const all = [];
+  const walk = (n, fn) => {
+    fn(n);
+    for (const c of n.childNodes || []) walk(c, fn);
+    if (n.content) walk(n.content, fn);
+  };
+  walk(doc, n => { if (n.tagName) all.push(n); });
+
+  const dates = { publishedAt: null, modifiedAt: null };
+  const setDate = (key, value) => {
+    if (!value || dates[key]) return;
+    const d = new Date(String(value).trim());
+    if (Number.isNaN(d.getTime()) || d.getUTCFullYear() < 2000 || d.getUTCFullYear() > 2100) return;
+    dates[key] = d.toISOString();
+  };
+
+  for (const n of all) {
+    const a = attrs(n);
+    const key = [a.property, a.name, a.itemprop, a['http-equiv']].filter(Boolean).join(' ').toLowerCase();
+    if (n.tagName === 'meta') {
+      if (/article:published_time|datepublished|publish_date|date\.published|parsely-pub-date|pubdate/.test(key))
+        setDate('publishedAt', a.content);
+      if (/article:modified_time|datemodified|last-modified|og:updated_time|date\.modified/.test(key))
+        setDate('modifiedAt', a.content);
+    }
+    if (n.tagName === 'time' && a.datetime) {
+      const hint = [a.itemprop, a.class, a.id].filter(Boolean).join(' ').toLowerCase();
+      if (/publish|published|pubdate/.test(hint)) setDate('publishedAt', a.datetime);
+      if (/modif|updated/.test(hint)) setDate('modifiedAt', a.datetime);
+    }
+    if (n.tagName === 'script' && /ld\+json/i.test(a.type || '')) {
+      const raw = (n.childNodes || []).filter(x => x.nodeName === '#text').map(x => x.value || '').join('');
+      try {
+        const data = JSON.parse(raw);
+        const inspect = v => {
+          if (!v || typeof v !== 'object') return;
+          if (Array.isArray(v)) return v.forEach(inspect);
+          setDate('publishedAt', v.datePublished);
+          setDate('modifiedAt', v.dateModified);
+          for (const value of Object.values(v)) if (value && typeof value === 'object') inspect(value);
+        };
+        inspect(data);
+      } catch {}
+    }
+  }
+
+  const collect = root => {
+    const parts = [];
+    const visit = n => {
+      if (n.nodeName === '#text') {
+        const t = String(n.value || '').replace(/\s+/g, ' ').trim();
+        if (t) parts.push(t);
+        return;
+      }
+      const a = attrs(n);
+      const noise = [a.class, a.id, a.role].filter(Boolean).join(' ').toLowerCase();
+      if (ignored.has(n.tagName) || /advert|breadcrumb|cookie|related|recommend|social|share|subscribe|newsletter|sidebar|comment|menu|pagination|promo|modal/.test(noise)) return;
+      for (const c of n.childNodes || []) visit(c);
+    };
+    visit(root);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+
+  const find = (n, tag, out = []) => {
+    if (n.tagName === tag) out.push(n);
+    for (const c of n.childNodes || []) find(c, tag, out);
+    return out;
+  };
+  const candidates = [...find(doc, 'article'), ...find(doc, 'main')]
+    .map(collect).filter(x => x.length > 300)
+    .sort((a, b) => b.length - a.length);
+  const body = find(doc, 'body')[0];
+  const rbiDate = html.match(/<b>\s*Date\s*:\s*([A-Za-z]+\s+\d{1,2},\s*20\d{2})\s*<\/b>/i);
+  if (rbiDate) setDate('publishedAt', rbiDate[1]);
+
+  const rbiRows = find(doc, 'tr').filter(n => /\btablecontent1\b/i.test(attrs(n).class || ''));
+  const rbiArticleText = rbiRows.map(collect).filter(x => x.length > 100).join(' ').trim();
+  const listingEntries = [];
+  const groupRe = /<td\b[^>]*class=['"]tableheader['"][^>]*>\s*<b>\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+20\d{2})\s*<b>\s*<\/td>([\s\S]*?)(?=<td\b[^>]*class=['"]tableheader['"]|$)/gi;
+  let group;
+  while ((group = groupRe.exec(html))) {
+    const d = new Date(group[1].trim());
+    if (Number.isNaN(d.getTime())) continue;
+    const linkRe = /<a\b[^>]*class=['"]link2['"][^>]*href=['"]?([^'"\s>]+)['"]?[^>]*>([\s\S]*?)<\/a>/gi;
+    let link;
+    while ((link = linkRe.exec(group[2]))) {
+      const title = link[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (title && /prid=\d+/i.test(link[1])) listingEntries.push({
+        title, url: new URL(link[1], 'https://rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx').href,
+        publishedAt: d.toISOString()
+      });
+    }
+  }
+  const articleText = (rbiArticleText || candidates[0] || (body ? collect(body) : collect(doc))).slice(0, 18000);
+  return { articleText, ...dates, listingEntries };
+}
+
+async function readOneLivePage(value) {
+  let url = isSafeSourceUrl(value);
+  if (!url) return { articleText: '', publishedAt: null, modifiedAt: null };
+  for (let hop = 0; hop <= 3; hop++) {
+    const r = await undiciFetch(url, {
+      dispatcher: livePageAgent, redirect: 'manual',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VikoP-AI/1.0)', 'Accept': 'text/html,application/xhtml+xml' },
+      signal: AbortSignal.timeout(9000)
+    });
+    if ([301,302,303,307,308].includes(r.status)) {
+      const loc = r.headers.get('location');
+      await r.body?.cancel().catch(() => {});
+      if (!loc || hop === 3) return { articleText: '', publishedAt: null, modifiedAt: null };
+      url = isSafeSourceUrl(new URL(loc, url).href);
+      if (!url) return { articleText: '', publishedAt: null, modifiedAt: null };
+      continue;
+    }
+    if (!r.ok || !/text\/html|application\/xhtml\+xml/i.test(r.headers.get('content-type') || '')) {
+      await r.body?.cancel().catch(() => {});
+      return { articleText: '', publishedAt: null, modifiedAt: null };
+    }
+    const reader = r.body?.getReader();
+    if (!reader) return { articleText: '', publishedAt: null, modifiedAt: null };
+    const chunks = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 1000000) {
+          await reader.cancel();
+          return { articleText: '', publishedAt: null, modifiedAt: null };
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally { reader.releaseLock(); }
+    return extractLiveArticlePage(Buffer.concat(chunks).toString('utf8'));
+  }
+  return { articleText: '', publishedAt: null, modifiedAt: null };
+}
+
+async function readLiveSearchPages(results) {
+  const selected = results.slice(0, 5);
+  const pages = await Promise.all(selected.map(async item => {
+    try {
+      const page = await readOneLivePage(item.originalUrl || item.url);
+      return { ...item, ...page };
+    } catch (e) {
+      console.warn('Live article read failed:', item.title, e.message);
+      return { ...item, articleText: '', publishedAt: null, modifiedAt: null };
+    }
+  }));
+  const map = new Map(pages.map(x => [x.originalUrl || x.url, x]));
+  return results.map(x => map.get(x.originalUrl || x.url) || x);
 }
 
 function sanitizeAnswerSourceLinks(answer, searchResults) {
@@ -571,6 +806,8 @@ const pdfUpload = multer({
   }
 });
 
+app.post("/api/auth/request-password-reset", authLimiter, requestPasswordReset);
+app.post("/api/auth/reset-password", authLimiter, resetPassword);
 app.post("/api/auth/send-otp", authLimiter, requestSignupOtp);
 app.post("/api/auth/verify-otp", authLimiter, verifySignupOtp);
 app.post("/api/auth/register", authLimiter, register);
@@ -1014,6 +1251,36 @@ async function releaseAIRequest(userId) {
   }
 }
 
+function filterNewsByRequestedDate(message, results, timeZone) {
+  const text = String(message || '').toLowerCase();
+  const newsIntent = /news|current affairs|headlines|khabar|samachar/.test(text);
+  if (!newsIntent) return results;
+
+  const todayIntent = /\btoday\b|\baaj\b/.test(text);
+  const yesterdayIntent = /\byesterday\b|\bkal\b/.test(text);
+  if (todayIntent === yesterdayIntent) return results;
+
+  const nowParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date());
+  const part = key => nowParts.find(x => x.type === key)?.value;
+  const today = new Date(Date.UTC(Number(part('year')), Number(part('month')) - 1, Number(part('day'))));
+  if (yesterdayIntent) today.setUTCDate(today.getUTCDate() - 1);
+  const expectedDate = today.toISOString().slice(0, 10);
+
+  return results.filter(item => {
+    if (!item.publishedAt) return false;
+    try {
+      const actualDate = new Intl.DateTimeFormat('en-CA', {
+        timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
+      }).format(new Date(item.publishedAt));
+      return actualDate === expectedDate;
+    } catch {
+      return false;
+    }
+  });
+}
+
 function isSimpleConversation(message) {
   const text = String(message || "").trim().toLowerCase();
   return /^(hi|hello|hey|thanks|thank you|ok|okay|bye|good morning|good afternoon|good evening|good night|can you help me|could you help me|help me|what can you do|who are you|are you there)[.!?\s]*$/i.test(text);
@@ -1259,6 +1526,8 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
         webSearchResults = webSearchResults.filter(item =>
           Boolean(isSafeSourceUrl(item.originalUrl || item.url))
         );
+        webSearchResults = await readLiveSearchPages(webSearchResults);
+        webSearchResults = filterNewsByRequestedDate(message, webSearchResults, clientTimeZone);
 
       } catch (error) {
         console.warn("DuckDuckGo search unavailable:", error.message);
@@ -1267,7 +1536,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
 
     if (webSearchResults.length) {
       const context = webSearchResults.map((item, i) =>
-        `[S${i + 1}] ${item.title}\nOfficial-domain match: ${item.isOfficial ? "YES" : "NOT CONFIRMED"}\nSearch snippet: ${item.snippet || "No snippet"}`
+        `[S${i + 1}] ${item.title}\nOfficial-domain match: ${item.isOfficial ? "YES" : "NOT CONFIRMED"}\nSource classification: ${item.sourceType || "Other source"}\nSearch snippet: ${item.snippet || "No snippet"}\nPublished date (verified page metadata): ${item.publishedAt || "NOT FOUND"}\nUpdated date (verified page metadata): ${item.modifiedAt || "NOT FOUND"}\nFetched article text: ${item.articleText || "Not available"}`
       ).join("\n\n");
       systemInstruction +=
         "\n\nLIVE WEB SEARCH RESULTS (PRIORITY FOR CURRENT FACTS):\n" + context +
@@ -1279,7 +1548,9 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
         "When comparing months, verify both months independently and do not silently substitute revised or older figures. " +
         "For current news, distinguish proposal, announcement, negotiation, agreement reached, approval, signing, implementation and effective date. " +
         "Never describe negotiations as a signed agreement, an announcement as implementation, or a planned date as a completed event. " +
-        "State the latest verified update or publication date when relevant. " +
+        "State the actual publication date and update date separately when page metadata provides them. Never treat an update date as the original publication date. " +
+        "For a user asking for today news, include only items whose verified publication date matches the current local calendar date. For yesterday news, use the previous local calendar date. If publication date is missing, label it unverified and do not classify it as today or yesterday. " +
+        "Search result title dates and snippets are not proof of article publication dates. " +
         "If sources conflict, compare dates, definitions, populations and status; prioritize the relevant primary record and explain unresolved differences. " +
         "Answer the user's actual question directly whenever evidence is available. Include verified exact dates, figures, units and reporting periods instead of merely advising the user to visit a website. " +
         "Attach sources only when the search result is relevant to the factual claim. Never attach a general homepage or an unrelated source. " +
