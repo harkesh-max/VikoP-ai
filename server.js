@@ -216,7 +216,46 @@ async function searchBingRSS(query, maxResults = 8) {
 
 
 function isNewsSearchIntent(query) {
-  return /\\b(news|headline|headlines|breaking|current affairs|latest news|world news|global news|international news|top stories|today news|news today)\\b|\\b(aaj ki khabar|taaza khabar|taaza samachar|samachar|khabar|khabrein|dainik khabar)\\b|आज की खबर|ताज़ा खबर|ताजा खबर|समाचार|खबरें|ख़बरें/i.test(String(query || ""));
+  return /\b(news|current news|headline|headlines|breaking|current affairs|latest news|world news|global news|international news|top stories|today news|news today)\b|\b(aaj ki khabar|taaza khabar|taaza samachar|samachar|khabar|khabrein|dainik khabar)\b|आज की खबर|ताज़ा खबर|ताजा खबर|समाचार|खबरें|ख़बरें/i.test(String(query || ""));
+}
+
+async function searchSearXNG(query, maxResults = 8) {
+  const configuredUrl = String(process.env.SEARXNG_URL || '').trim();
+  if (!configuredUrl) return [];
+
+  try {
+    const base = new URL(configuredUrl);
+    if (base.protocol !== 'https:' || base.username || base.password) return [];
+
+    const endpoint = new URL('/search', base);
+    endpoint.searchParams.set('q', String(query || '').trim().slice(0, 500));
+    endpoint.searchParams.set('format', 'json');
+
+    const response = await fetch(endpoint, {
+      headers: { 'Accept': 'application/json', 'User-Agent': 'VikoP-AI/1.0' },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!response.ok) throw new Error(`SearXNG HTTP ${response.status}`);
+
+    const data = await response.json();
+    if (!Array.isArray(data.results)) return [];
+
+    return data.results.slice(0, maxResults).flatMap(item => {
+      const safeUrl = isSafeSourceUrl(item.url);
+      if (!safeUrl || !item.title) return [];
+      return [{
+        title: String(item.title).slice(0, 250),
+        url: safeUrl,
+        originalUrl: safeUrl,
+        snippet: String(item.content || '').slice(0, 1200),
+        isOfficial: isOfficialSource(safeUrl),
+        sourceType: classifySource(safeUrl)
+      }];
+    });
+  } catch (error) {
+    console.warn('SearXNG search failed:', error.message);
+    return [];
+  }
 }
 
 async function searchWebWithFallback(query) {
@@ -225,29 +264,38 @@ async function searchWebWithFallback(query) {
   const perSearchLimit = newsMode ? 15 : 8;
   let ddgResults = [];
   let bingResults = [];
+  let searxngResults = [];
 
-  for (let attempt = 0; attempt < 2 && !ddgResults.length; attempt++) {
-    try {
-      ddgResults = await searchDuckDuckGo(query, perSearchLimit);
-    } catch (error) {
-      console.warn(`DuckDuckGo attempt ${attempt + 1} failed:`, error.message);
+  const retrySearch = async (name, searchFn, delayMs) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const results = await searchFn();
+        if (results.length) return results;
+      } catch (error) {
+        console.warn(`${name} attempt ${attempt + 1} failed:`, error.message);
+      }
+      if (attempt === 0) {
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+      }
     }
-    if (attempt === 0 && !ddgResults.length) {
-      await new Promise(resolve => setTimeout(resolve, 600));
-    }
-  }
+    return [];
+  };
 
-  // Search Bing as an independent additional source, even when DDG succeeds.
-  for (let attempt = 0; attempt < 2 && !bingResults.length; attempt++) {
-    try {
-      bingResults = await searchBingRSS(query, perSearchLimit);
-    } catch (error) {
-      console.warn(`Bing attempt ${attempt + 1} failed:`, error.message);
-    }
-    if (attempt === 0 && !bingResults.length) {
-      await new Promise(resolve => setTimeout(resolve, 800));
-    }
-  }
+  // Run independent search providers concurrently.
+  const [ddg, bing, searxng] = await Promise.allSettled([
+    retrySearch("DuckDuckGo", () => searchDuckDuckGo(query, perSearchLimit), 600),
+    retrySearch("Bing", () => searchBingRSS(query, perSearchLimit), 800),
+    searchSearXNG(query, perSearchLimit)
+  ]);
+
+  if (ddg.status === "fulfilled") ddgResults = ddg.value;
+  else console.warn("DuckDuckGo search failed:", ddg.reason?.message || ddg.reason);
+
+  if (bing.status === "fulfilled") bingResults = bing.value;
+  else console.warn("Bing search failed:", bing.reason?.message || bing.reason);
+
+  if (searxng.status === "fulfilled") searxngResults = searxng.value;
+  else console.warn("SearXNG search failed:", searxng.reason?.message || searxng.reason);
 
   const q = String(query || '');
   const isGoldQuery = /gold|sona|सोना|bullion|22\s*k|24\s*k/i.test(q);
@@ -294,7 +342,7 @@ async function searchWebWithFallback(query) {
   }
 
   const merged = new Map();
-  for (const item of [...ddgResults, ...bingResults]) {
+  for (const item of [...ddgResults, ...bingResults, ...searxngResults]) {
     try {
       const parsed = new URL(item.originalUrl || item.url);
       if (parsed.protocol !== "https:" || parsed.username || parsed.password) continue;
@@ -318,7 +366,7 @@ async function searchWebWithFallback(query) {
   }).slice(0, resultLimit);
 
   console.log(
-    `Search sources: DDG ${ddgResults.length}, Bing ${bingResults.length}, merged ${results.length}, newsMode ${newsMode}`
+    `Search sources: DDG ${ddgResults.length}, Bing ${bingResults.length}, SearXNG ${searxngResults.length}, merged ${results.length}, newsMode ${newsMode}`
   );
 
   if (!results.length) {
