@@ -90,7 +90,7 @@ function isOfficialSource(value) {
       'Independent legislative research'].includes(type);
 }
 
-async function searchDuckDuckGo(query) {
+async function searchDuckDuckGo(query, maxResults = 8) {
   const url = new URL("https://html.duckduckgo.com/html/");
   url.searchParams.set("q", String(query).trim().slice(0, 500));
 
@@ -123,7 +123,7 @@ async function searchDuckDuckGo(query) {
   const results = [];
 ;
 
-  for (let i = 0; i < titles.length && results.length < 8; i++) {
+  for (let i = 0; i < titles.length && results.length < maxResults; i++) {
     try {
       const link = new URL(titles[i].href.replace(/&amp;/g, "&"), url);
       const destination = link.hostname.endsWith("duckduckgo.com")
@@ -138,9 +138,8 @@ async function searchDuckDuckGo(query) {
 
 
       const host = finalUrl.hostname.toLowerCase().replace(/^www\./, "");
-      const isOfficial = isOfficialSource(originalUrl);
-
       const originalUrl = finalUrl.href;
+      const isOfficial = isOfficialSource(originalUrl);
       if (results.some(item => item.originalUrl === originalUrl)) continue;
 
       results.push({
@@ -160,7 +159,7 @@ async function searchDuckDuckGo(query) {
 
 
 
-async function searchBingRSS(query) {
+async function searchBingRSS(query, maxResults = 8) {
   const url = new URL("https://www.bing.com/search");
   url.searchParams.set("format", "rss");
   url.searchParams.set("q", String(query).trim().slice(0, 500));
@@ -209,20 +208,27 @@ async function searchBingRSS(query) {
         });
       }
     } catch {}
-    if (results.length >= 8) break;
+    if (results.length >= maxResults) break;
   }
 
   return results;
 }
 
 
+function isNewsSearchIntent(query) {
+  return /\\b(news|headline|headlines|breaking|current affairs|latest news|world news|global news|international news|top stories|today news|news today)\\b|\\b(aaj ki khabar|taaza khabar|taaza samachar|samachar|khabar|khabrein|dainik khabar)\\b|आज की खबर|ताज़ा खबर|ताजा खबर|समाचार|खबरें|ख़बरें/i.test(String(query || ""));
+}
+
 async function searchWebWithFallback(query) {
+  const newsMode = isNewsSearchIntent(query);
+  const resultLimit = newsMode ? 30 : 12;
+  const perSearchLimit = newsMode ? 15 : 8;
   let ddgResults = [];
   let bingResults = [];
 
   for (let attempt = 0; attempt < 2 && !ddgResults.length; attempt++) {
     try {
-      ddgResults = await searchDuckDuckGo(query);
+      ddgResults = await searchDuckDuckGo(query, perSearchLimit);
     } catch (error) {
       console.warn(`DuckDuckGo attempt ${attempt + 1} failed:`, error.message);
     }
@@ -234,7 +240,7 @@ async function searchWebWithFallback(query) {
   // Search Bing as an independent additional source, even when DDG succeeds.
   for (let attempt = 0; attempt < 2 && !bingResults.length; attempt++) {
     try {
-      bingResults = await searchBingRSS(query);
+      bingResults = await searchBingRSS(query, perSearchLimit);
     } catch (error) {
       console.warn(`Bing attempt ${attempt + 1} failed:`, error.message);
     }
@@ -256,7 +262,29 @@ async function searchWebWithFallback(query) {
         ? 'official central bank policy announcements Federal Reserve ECB Bank of England Bank of Japan PBOC BIS IMF'
         : null;
 
-  // Preserve the existing DDG and Bing results; add targeted coverage.
+  // News-only expansion: broaden coverage without changing ordinary searches.
+  if (newsMode) {
+    const lowerQuery = String(query || "").toLowerCase();
+    const broadWorldNews = /world|global|international|duniya|विश्व|दुनिया|अंतरराष्ट्रीय/i.test(lowerQuery);
+    const extraNewsQueries = broadWorldNews
+      ? ["latest world news international headlines today", "latest global news politics economy technology science"]
+      : [`${String(query).trim()} latest news headlines`, `${String(query).trim()} latest developments today`];
+
+    const extraSearches = await Promise.allSettled(
+      extraNewsQueries.flatMap(newsQuery => [
+        searchDuckDuckGo(newsQuery, 15),
+        searchBingRSS(newsQuery, 15)
+      ])
+    );
+    for (let i = 0; i < extraSearches.length; i++) {
+      const result = extraSearches[i];
+      if (result.status !== "fulfilled") continue;
+      if (i % 2 === 0) ddgResults.push(...result.value);
+      else bingResults.push(...result.value);
+    }
+  }
+
+  // Preserve existing targeted searches for non-news queries and their results.
   if (extraQuery) {
     const [d, b] = await Promise.allSettled([
       searchDuckDuckGo(extraQuery), searchBingRSS(extraQuery)
@@ -287,10 +315,10 @@ async function searchWebWithFallback(query) {
       return rank(b) - rank(a) || Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial));
     }
     return Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial));
-  }).slice(0, 12);
+  }).slice(0, resultLimit);
 
   console.log(
-    `Search sources: DDG ${ddgResults.length}, Bing ${bingResults.length}, merged ${results.length}`
+    `Search sources: DDG ${ddgResults.length}, Bing ${bingResults.length}, merged ${results.length}, newsMode ${newsMode}`
   );
 
   if (!results.length) {
@@ -480,8 +508,8 @@ async function readOneLivePage(value) {
   return { articleText: '', publishedAt: null, modifiedAt: null };
 }
 
-async function readLiveSearchPages(results) {
-  const selected = results.slice(0, 5);
+async function readLiveSearchPages(results, maxPages = 5) {
+  const selected = results.slice(0, maxPages);
   const pages = await Promise.all(selected.map(async item => {
     try {
       const page = await readOneLivePage(item.originalUrl || item.url);
@@ -495,39 +523,116 @@ async function readLiveSearchPages(results) {
   return results.map(x => map.get(x.originalUrl || x.url) || x);
 }
 
+
 function sanitizeAnswerSourceLinks(answer, searchResults) {
   const allowed = new Map();
+
+  const stopWords = new Set((
+    "the a an is are was were be been being to of in on at for from by with " +
+    "and or but as that this these those it its their they them he she his her " +
+    "who what when where why how which has have had do does did will would " +
+    "can could should may might about after before into over under than then " +
+    "also not no yes kya hai tha thi hain ke ka ki ko se mein par aur ya " +
+    "ek iska uske unke yah yeh woh isne usne dwara liye tak"
+  ).split(/\s+/));
+
+  const tokens = value => {
+    return new Set(
+      String(value || "").toLowerCase()
+        .match(/[\p{L}\p{N}]{2,}/gu)?.filter(
+          word => !stopWords.has(word)
+        ) || []
+    );
+  };
+
+  const sourceSupportsClaim = (claim, item) => {
+    const article = String(item?.articleText || "");
+    if (article.trim().length < 200) return false;
+
+    const claimWords = tokens(claim);
+    if (claimWords.size < 2) return false;
+
+    const titleWords = tokens(item?.title);
+    const snippetWords = tokens(item?.snippet);
+    const articleWords = tokens(article);
+
+    const titleSnippetMatches = [...claimWords].filter(
+      word => titleWords.has(word) || snippetWords.has(word)
+    ).length;
+
+    const articleMatches = [...claimWords].filter(
+      word => articleWords.has(word)
+    ).length;
+
+    const required = Math.min(
+      3,
+      Math.max(2, Math.ceil(claimWords.size * 0.20))
+    );
+
+    return titleSnippetMatches >= 1 &&
+      articleMatches >= required;
+  };
+
+  const claimBefore = (text, index) => {
+    const before = text.slice(Math.max(0, index - 700), index);
+    const boundary = Math.max(
+      before.lastIndexOf("."),
+      before.lastIndexOf("?"),
+      before.lastIndexOf("!"),
+      before.lastIndexOf("।"),
+      before.lastIndexOf("\n")
+    );
+    return before.slice(boundary + 1)
+      .replace(/\[S\d+\]/g, "")
+      .replace(/[*#`>\[\]()]/g, " ")
+      .trim();
+  };
+
   for (const item of Array.isArray(searchResults) ? searchResults : []) {
-    const original = String(item?.originalUrl || item?.url || "");
-    const safe = isSafeSourceUrl(original);
+    const safe = isSafeSourceUrl(item?.originalUrl || item?.url);
     if (safe) allowed.set(safe, item);
   }
 
-  const valid = value => {
+  const valid = (value, claim) => {
     const safe = isSafeSourceUrl(value);
-    return safe && allowed.has(safe) ? safe : null;
+    const item = safe && allowed.get(safe);
+    return item && sourceSupportsClaim(claim, item) ? safe : null;
   };
 
-  let result = String(answer || "").replace(
+  let result = String(answer || "");
+
+  result = result.replace(
     /\[([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/gi,
-    (match, label, url) => valid(url) ? `[${label}](${valid(url)})` : label
+    (match, label, url, offset, whole) => {
+      const safe = valid(url, claimBefore(whole, offset));
+      return safe ? `[${label}](${safe})` : label;
+    }
   );
 
   result = result.replace(
     /\[([^\]\n]+)\]\s+\((https?:\/\/[^\s)\n]+)(?:\s+"[^"]*")?\)/gi,
     (match, label) => label
   );
-  result = result.replace(/\[\s*\)/g, "");
-  result = result.replace(/https?:\/\/(?:[^()\s<>)]|\([^()\s<>)]*\))+/gi, url => {
-    const clean = url.replace(/[.,;!?]+$/, "");
-    return valid(clean) ? valid(clean) : "";
-  });
 
-  return result.replace(/\[S(\d+)\]/g, (match, number) => {
+  result = result.replace(/https?:\/\/(?:[^()\s<>)]|\([^()\s<>)]*\))+/gi,
+    (url, offset, whole) => {
+      const clean = url.replace(/[.,;!?]+$/, "");
+      const safe = valid(clean, claimBefore(whole, offset));
+      return safe || "";
+    }
+  );
+
+  return result.replace(/\[S(\d+)\]/g, (match, number, offset, whole) => {
     const item = searchResults?.[Number(number) - 1];
     const safe = isSafeSourceUrl(item?.originalUrl || item?.url);
-    if (!safe) return "";
-    const title = String(item.title || `Source ${number}`).replace(/[\[\]]/g, "");
+    const claim = claimBefore(whole, offset);
+
+    if (!safe || !allowed.has(safe) ||
+        !sourceSupportsClaim(claim, item)) return "";
+
+    const title = String(item.title || `Source ${number}`)
+      .replace(/[\[\]]/g, "");
+
     return `[${title}](${safe})`;
   });
 }
@@ -1442,6 +1547,19 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       )
     );
 
+    if (!hasPdfAttachment && !businessMode) {
+      systemInstruction +=
+        "\n\nUNIVERSAL ANSWERING MODE\n" +
+        "Answer questions across all subjects, countries, languages and time periods, including science, technology, mathematics, history, geography, culture, education, law and general knowledge. " +
+        "For stable, well-established facts, use your learned knowledge and answer directly even when live web search returns no results. " +
+        "Do not require web sources for ordinary established knowledge, explanations, definitions or historical facts. This rule takes priority over general source-evidence requirements for stable knowledge questions. " +
+        "For current, recent or changing facts, use retrieved live sources when available and distinguish verified information from older learned knowledge. " +
+        "When a question needs several facts or perspectives, reason through all relevant parts before answering. " +
+        "If a question is ambiguous, state a reasonable interpretation or ask one concise clarification when necessary. " +
+        "Never invent details to fill knowledge gaps. If a specific fact is genuinely unknown or cannot be reliably established, explain exactly what is uncertain and provide the most useful supported answer instead of refusing the entire question. " +
+        "Do not use the phrase 'Mere paas iska current data nahi hai' for stable historical or general knowledge questions.";
+    }
+
     const currentParts = [];
 
     if (message && String(message).trim()) {
@@ -1526,7 +1644,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
         webSearchResults = webSearchResults.filter(item =>
           Boolean(isSafeSourceUrl(item.originalUrl || item.url))
         );
-        webSearchResults = await readLiveSearchPages(webSearchResults);
+        webSearchResults = await readLiveSearchPages(webSearchResults, isNewsSearchIntent(message) ? 15 : 5);
         webSearchResults = filterNewsByRequestedDate(message, webSearchResults, clientTimeZone);
 
       } catch (error) {
@@ -1561,6 +1679,17 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
       systemInstruction +=
         "\n\nNo usable live web results were retrieved. Do not claim you searched or verified current facts. " +
         "For current or changing information, state that live verification was unavailable and avoid unsupported confident claims.";
+    }
+
+    if (isNewsSearchIntent(message) && webSearchResults.length) {
+      systemInstruction +=
+        "\\n\\nWORLD CURRENT NEWS COVERAGE MODE: " +
+        "For broad world or general current-news requests, provide 10 to 15 distinct relevant news stories when the retrieved evidence supports that many. Do not arbitrarily stop at 4 or 5 stories. " +
+        "For country-specific or topic-specific requests, provide as many distinct relevant verified stories as the evidence supports, without adding unrelated news. " +
+        "Group broad news under clear categories such as World, Politics, Economy, Business, Technology, Science and Sports when relevant. " +
+        "For each story, give a concise headline, a useful factual summary, the verified publication date when available, and exact supporting source IDs. " +
+        "Merge duplicate reports about the same event, but use independent sources to corroborate important claims. " +
+        "Never increase the number of stories by inventing events or repeating the same story.";
     }
 
     const exactProduct = (!hasPdfAttachment && !businessMode)
@@ -2071,6 +2200,7 @@ const payload = hasPdfAttachment
             if (chunkText) {
               sentText = true;
                 collectedText += chunkText;
+                res.write(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
             }
           }
         }
@@ -2107,6 +2237,7 @@ const payload = hasPdfAttachment
               if (chunkText) {
                 sentText = true;
                 collectedText += chunkText;
+                res.write(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
               }
             } catch (error) {
               if (error?.message?.startsWith("Gemini")) {
@@ -2122,7 +2253,7 @@ const payload = hasPdfAttachment
 
         collectedText = sanitizeAnswerSourceLinks(collectedText, webSearchResults);
 
-        res.write(`data: ${JSON.stringify({ text: collectedText })}\n\n`);
+        res.write(`data: ${JSON.stringify({ text: collectedText, replace: true })}\n\n`);
         res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
         return res.end();
       } catch (error) {

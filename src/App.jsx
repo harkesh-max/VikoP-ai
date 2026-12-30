@@ -1610,7 +1610,8 @@ attachments: Array.isArray(message.attachments)
           }
 
           if (data.text) {
-            assistantText += data.text;
+            if (data.replace) assistantText = data.text;
+            else assistantText += data.text;
 
             setMessages((prev) => {
               const updated = [...prev];
@@ -1652,7 +1653,8 @@ attachments: Array.isArray(message.attachments)
           }
 
           if (data.text) {
-            assistantText += data.text;
+            if (data.replace) assistantText = data.text;
+            else assistantText += data.text;
 
             setMessages((prev) => {
               const updated = [...prev];
