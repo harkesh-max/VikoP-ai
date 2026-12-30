@@ -1637,7 +1637,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
     }
 
     let webSearchResults = [];
-    if (!hasPdfAttachment && !businessMode && message && !isSimpleConversation(message) && String(message).trim().length >= 3) {
+    if (!hasPdfAttachment && message && !isSimpleConversation(message) && String(message).trim().length >= 3) {
       try {
         webSearchResults = await searchWebWithFallback(String(message));
 
