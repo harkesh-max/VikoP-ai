@@ -2,9 +2,9 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import dns from "node:dns";
 import { parse as parseHtml } from "parse5";
 import { Agent, fetch as undiciFetch } from "undici";
-import { createRequire } from "node:module";
 import ipaddr from "ipaddr.js";
 import { isIP } from "node:net";
+import { createRequire } from "node:module";
 import { updateLeadPipelineStage } from "./business-ai.js";
 import { requirePermission } from "./permissions.js";
 import express from "express";
@@ -219,52 +219,12 @@ function isNewsSearchIntent(query) {
   return /\b(news|current news|headline|headlines|breaking|current affairs|latest news|world news|global news|international news|top stories|today news|news today)\b|\b(aaj ki khabar|taaza khabar|taaza samachar|samachar|khabar|khabrein|dainik khabar)\b|आज की खबर|ताज़ा खबर|ताजा खबर|समाचार|खबरें|ख़बरें/i.test(String(query || ""));
 }
 
-async function searchSearXNG(query, maxResults = 8) {
-  const configuredUrl = String(process.env.SEARXNG_URL || '').trim();
-  if (!configuredUrl) return [];
-
-  try {
-    const base = new URL(configuredUrl);
-    if (base.protocol !== 'https:' || base.username || base.password) return [];
-
-    const endpoint = new URL('/search', base);
-    endpoint.searchParams.set('q', String(query || '').trim().slice(0, 500));
-    endpoint.searchParams.set('format', 'json');
-
-    const response = await fetch(endpoint, {
-      headers: { 'Accept': 'application/json', 'User-Agent': 'VikoP-AI/1.0' },
-      signal: AbortSignal.timeout(12000)
-    });
-    if (!response.ok) throw new Error(`SearXNG HTTP ${response.status}`);
-
-    const data = await response.json();
-    if (!Array.isArray(data.results)) return [];
-
-    return data.results.slice(0, maxResults).flatMap(item => {
-      const safeUrl = isSafeSourceUrl(item.url);
-      if (!safeUrl || !item.title) return [];
-      return [{
-        title: String(item.title).slice(0, 250),
-        url: safeUrl,
-        originalUrl: safeUrl,
-        snippet: String(item.content || '').slice(0, 1200),
-        isOfficial: isOfficialSource(safeUrl),
-        sourceType: classifySource(safeUrl)
-      }];
-    });
-  } catch (error) {
-    console.warn('SearXNG search failed:', error.message);
-    return [];
-  }
-}
-
-async function searchWebWithFallback(query) {
+async function searchWebWithFallback(query, timeZone = 'UTC') {
   const newsMode = isNewsSearchIntent(query);
   const resultLimit = newsMode ? 30 : 12;
   const perSearchLimit = newsMode ? 15 : 8;
   let ddgResults = [];
   let bingResults = [];
-  let searxngResults = [];
 
   const retrySearch = async (name, searchFn, delayMs) => {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -282,10 +242,9 @@ async function searchWebWithFallback(query) {
   };
 
   // Run independent search providers concurrently.
-  const [ddg, bing, searxng] = await Promise.allSettled([
+  const [ddg, bing] = await Promise.allSettled([
     retrySearch("DuckDuckGo", () => searchDuckDuckGo(query, perSearchLimit), 600),
-    retrySearch("Bing", () => searchBingRSS(query, perSearchLimit), 800),
-    searchSearXNG(query, perSearchLimit)
+    retrySearch("Bing", () => searchBingRSS(query, perSearchLimit), 800)
   ]);
 
   if (ddg.status === "fulfilled") ddgResults = ddg.value;
@@ -294,8 +253,6 @@ async function searchWebWithFallback(query) {
   if (bing.status === "fulfilled") bingResults = bing.value;
   else console.warn("Bing search failed:", bing.reason?.message || bing.reason);
 
-  if (searxng.status === "fulfilled") searxngResults = searxng.value;
-  else console.warn("SearXNG search failed:", searxng.reason?.message || searxng.reason);
 
   const q = String(query || '');
   const isGoldQuery = /gold|sona|सोना|bullion|22\s*k|24\s*k/i.test(q);
@@ -313,10 +270,22 @@ async function searchWebWithFallback(query) {
   // News-only expansion: broaden coverage without changing ordinary searches.
   if (newsMode) {
     const lowerQuery = String(query || "").toLowerCase();
+    const searchDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit"
+    }).format(new Date());
     const broadWorldNews = /world|global|international|duniya|विश्व|दुनिया|अंतरराष्ट्रीय/i.test(lowerQuery);
-    const extraNewsQueries = broadWorldNews
-      ? ["latest world news international headlines today", "latest global news politics economy technology science"]
-      : [`${String(query).trim()} latest news headlines`, `${String(query).trim()} latest developments today`];
+    const generalNewsQuery = lowerQuery
+      .replace(/\b(please|give|show|tell|me|what|are|is|the|a|an|latest|breaking|current|today|top|general|news|headlines|stories|updates|world|global|international|worldwide|aaj|ki|khabar|khabrein|samachar|taaza|duniya|hai|hain)\b/gi, " ")
+      .replace(/आज|की|ताज़ा|ताजा|खबर|खबरें|समाचार|दुनिया|विश्व|अंतरराष्ट्रीय/g, " ")
+      .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const broadGeneralNews = broadWorldNews || !generalNewsQuery;
+    const extraNewsQueries = broadGeneralNews
+      ? [
+          `latest India news ${searchDate} breaking headlines politics economy business`,
+          `latest world news ${searchDate} international breaking headlines politics economy technology`,
+          `latest global news ${searchDate} science health climate conflicts diplomacy`
+        ]
+      : [`${String(query).trim()} latest news headlines ${searchDate}`, `${String(query).trim()} latest developments ${searchDate}`];
 
     const extraSearches = await Promise.allSettled(
       extraNewsQueries.flatMap(newsQuery => [
@@ -342,7 +311,7 @@ async function searchWebWithFallback(query) {
   }
 
   const merged = new Map();
-  for (const item of [...ddgResults, ...bingResults, ...searxngResults]) {
+  for (const item of [...ddgResults, ...bingResults]) {
     try {
       const parsed = new URL(item.originalUrl || item.url);
       if (parsed.protocol !== "https:" || parsed.username || parsed.password) continue;
@@ -357,23 +326,99 @@ async function searchWebWithFallback(query) {
     } catch {}
   }
 
+  const currentNewsDate = new Intl.DateTimeFormat("en-US", {
+    timeZone, month: "long", day: "numeric"
+  }).format(new Date()).toLowerCase();
+
   const results = [...merged.values()].sort((a, b) => {
     if (isGoldQuery) {
       const rank = x => x.sourceType?.startsWith('IBJA') ? 3 : x.sourceType?.startsWith('MCX') ? 2 : 0;
       return rank(b) - rank(a) || Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial));
     }
+    if (newsMode) {
+      const score = x => {
+        const text = `${x.title || ""} ${x.snippet || ""}`.toLowerCase();
+        let value = Number(Boolean(x.isOfficial)) * 2;
+        if (/breaking|just in|live updates|developing|latest/i.test(text)) value += 2;
+        if (/today|hours ago|minutes ago/i.test(text) || text.includes(currentNewsDate)) value += 1;
+        return value;
+      };
+      return score(b) - score(a);
+    }
     return Number(Boolean(b.isOfficial)) - Number(Boolean(a.isOfficial));
-  }).slice(0, resultLimit);
+  });
+
+  if (newsMode) {
+    const nonNewsDomains = [
+      "wikipedia.org", "britannica.com", "worldometers.info",
+      "incredibleindia.gov.in"
+    ];
+    const nonNewsPaths = /\/(facts-of-india|travel-guide|tourism|destinations)(\/|$)/i;
+    const genericNewsListings = [
+      /^\/(?:en\/)?news-updates\/?$/i,
+      /^\/india\/?$/i,
+      /^\/(?:latest-news|latest|breaking-news|world-news|world|international|top-stories|headlines|news|news\/latest|news\/world|news\/india)\/?$/i,
+      /^\/(?:amp\/)?(?:news|latest-news|breaking-news)\/?$/i,
+      /^\/en\/news\/?$/i
+    ];
+    const genericListingDomains = [
+      "pmindia.gov.in",
+      "ndtv.com",
+      "hindustantimes.com",
+      "indiatoday.in",
+      "timesofindia.indiatimes.com",
+      "thehindu.com",
+      "indianexpress.com",
+      "reuters.com",
+      "bbc.com",
+      "cnn.com",
+      "aljazeera.com",
+      "apnews.com",
+      "news24.com",
+      "business-standard.com",
+      "businesstoday.in",
+      "cnbctv18.com",
+      "jansatta.com",
+      "aajtak.in",
+      "abplive.com",
+      "oneindia.com",
+      "news.un.org"
+    ];
+    const newsSignals = /\b(news|breaking|headline|press release|press information|latest updates|live updates|current affairs)\b/i;
+    const genericInfoTitles = /\b(history|geography|population|facts of|travel guide|tourism|at a glance|country profile)\b/i;
+
+    for (let i = results.length - 1; i >= 0; i--) {
+      try {
+        const parsed = new URL(results[i].url);
+        const host = parsed.hostname.toLowerCase();
+        const title = String(results[i].title || "");
+        const snippet = String(results[i].snippet || "");
+        const text = title + " " + snippet;
+        const blockedDomain = nonNewsDomains.some(d => host === d || host.endsWith("." + d));
+        const blockedPath = nonNewsPaths.test(parsed.pathname);
+        const genericHomepage = /^\/(en\/)?$/i.test(parsed.pathname);
+        const genericInfoPage = genericInfoTitles.test(title) && !newsSignals.test(text);
+        const genericNewsListing = genericNewsListings.some(pattern => pattern.test(parsed.pathname))
+          && genericListingDomains.some(d => host === d || host.endsWith("." + d));
+
+        if (blockedDomain || blockedPath || genericHomepage || genericInfoPage || genericNewsListing) {
+          results.splice(i, 1);
+        }
+      } catch {
+        results.splice(i, 1);
+      }
+    }
+  }
 
   console.log(
-    `Search sources: DDG ${ddgResults.length}, Bing ${bingResults.length}, SearXNG ${searxngResults.length}, merged ${results.length}, newsMode ${newsMode}`
+    `Search sources: DDG ${ddgResults.length}, Bing ${bingResults.length}, merged ${results.length}, newsMode ${newsMode}`
   );
 
   if (!results.length) {
     console.warn("All live search sources returned no usable results.");
   }
 
-  return results;
+  return results.slice(0, resultLimit);
 }
 
 
@@ -493,7 +538,11 @@ function extractLiveArticlePage(html) {
   if (rbiDate) setDate('publishedAt', rbiDate[1]);
 
   const rbiRows = find(doc, 'tr').filter(n => /\btablecontent1\b/i.test(attrs(n).class || ''));
-  const rbiArticleText = rbiRows.map(collect).filter(x => x.length > 100).join(' ').trim();
+  const rbiArticleText = rbiRows.map(collect).filter(x => x.length > 30).join(' ').trim();
+  const rbiPdf = html.match(/<a\b[^>]*href=['"](https:\/\/rbidocs\.rbi\.org\.in\/[^'"]+\.PDF)['"][^>]*aria-labelledby=['"]([^'"]+)['"]/i);
+  const rbiHeading = html.match(/<td\b[^>]*class=['"]tableheader['"][^>]*align=['"]center['"][^>]*>\s*<b>([\s\S]*?)<\/b>/i);
+  const rbiTitle = rbiHeading?.[1]?.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const rbiReadableText = [rbiTitle, rbiPdf ? `Official RBI PDF document: ${rbiPdf[1]}` : ''].filter(Boolean).join('. ');
   const listingEntries = [];
   const groupRe = /<td\b[^>]*class=['"]tableheader['"][^>]*>\s*<b>\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+20\d{2})\s*<b>\s*<\/td>([\s\S]*?)(?=<td\b[^>]*class=['"]tableheader['"]|$)/gi;
   let group;
@@ -510,7 +559,7 @@ function extractLiveArticlePage(html) {
       });
     }
   }
-  const articleText = (rbiArticleText || candidates[0] || (body ? collect(body) : collect(doc))).slice(0, 18000);
+  const articleText = (rbiReadableText ? [rbiReadableText, rbiArticleText].filter(Boolean).join(' ') : (rbiArticleText || candidates[0] || (body ? collect(body) : collect(doc)))).slice(0, 18000);
   return { articleText, ...dates, listingEntries };
 }
 
@@ -684,6 +733,7 @@ function sanitizeAnswerSourceLinks(answer, searchResults) {
     return `[${title}](${safe})`;
   });
 }
+
 
 const app = express();
 
@@ -1434,6 +1484,7 @@ function filterNewsByRequestedDate(message, results, timeZone) {
   });
 }
 
+
 function isSimpleConversation(message) {
   const text = String(message || "").trim().toLowerCase();
   return /^(hi|hello|hey|thanks|thank you|ok|okay|bye|good morning|good afternoon|good evening|good night|can you help me|could you help me|help me|what can you do|who are you|are you there)[.!?\s]*$/i.test(text);
@@ -1687,7 +1738,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
     let webSearchResults = [];
     if (!hasPdfAttachment && message && !isSimpleConversation(message) && String(message).trim().length >= 3) {
       try {
-        webSearchResults = await searchWebWithFallback(String(message));
+        webSearchResults = await searchWebWithFallback(String(message), clientTimeZone);
 
         webSearchResults = webSearchResults.filter(item =>
           Boolean(isSafeSourceUrl(item.originalUrl || item.url))
@@ -1731,7 +1782,7 @@ app.post("/chat", chatLimiter, authenticate, async (req, res) => {
 
     if (isNewsSearchIntent(message) && webSearchResults.length) {
       systemInstruction +=
-        "\\n\\nWORLD CURRENT NEWS COVERAGE MODE: " +
+        "\n\nWORLD CURRENT NEWS COVERAGE MODE: " +
         "For broad world or general current-news requests, provide 10 to 15 distinct relevant news stories when the retrieved evidence supports that many. Do not arbitrarily stop at 4 or 5 stories. " +
         "For country-specific or topic-specific requests, provide as many distinct relevant verified stories as the evidence supports, without adding unrelated news. " +
         "Group broad news under clear categories such as World, Politics, Economy, Business, Technology, Science and Sports when relevant. " +
@@ -1986,6 +2037,10 @@ const payload = hasPdfAttachment
           );
         }
 
+        if (!geminiResponse?.ok) {
+          throw new Error("Primary Gemini request failed after retries.");
+        }
+
         if (!geminiResponse.body) {
           throw new Error("Gemini PDF streaming response unavailable.");
         }
@@ -2119,7 +2174,7 @@ const payload = hasPdfAttachment
       try {
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
-            geminiResponse = await fetch(
+            const response = await fetch(
               "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse",
               {
                 method: "POST",
@@ -2132,38 +2187,36 @@ const payload = hasPdfAttachment
               }
             );
 
-            if (geminiResponse.ok) break;
-
-            const errorText = await geminiResponse.text();
-            const status = geminiResponse.status;
-
-            if (![429, 500, 502, 503, 504].includes(status)) {
-              throw new Error(
-                `Gemini API error (${status}): ${errorText.slice(0, 500)}`
-              );
-            }
-
-            if (attempt === 2) {
-              console.warn(
-                "Primary Gemini model unavailable; trying fallback model gemini-3.5-flash-lite"
-              );
+            if (response.ok) {
+              geminiResponse = response;
               break;
             }
 
-            console.warn(`Gemini retry ${attempt + 1} after HTTP ${status}`);
-          } catch (error) {
-            if (error?.name === "AbortError" || attempt === 2) throw error;
-            if (!/Gemini API error \((429|500|502|503|504)\)/.test(error?.message || "")) {
-              throw error;
-            }
-          }
+            const errorText = await response.text();
+            const status = response.status;
+            lastError = new Error(
+              "Gemini API error (" + status + "): " + errorText.slice(0, 500)
+            );
 
-          await new Promise((resolve) =>
-            setTimeout(resolve, 1000 * (attempt + 1))
-          );
+            if (![429, 500, 502, 503, 504].includes(status)) break;
+            if (attempt < 2) {
+              console.warn("Gemini retry " + (attempt + 1) + " after HTTP " + status);
+              await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+            }
+          } catch (error) {
+            if (error?.name === "AbortError") throw error;
+            lastError = error;
+            if (attempt < 2 && /Gemini API error \((429|500|502|503|504)\)/.test(error?.message || "")) {
+              console.warn("Gemini retry " + (attempt + 1));
+              await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+              continue;
+            }
+            break;
+          }
         }
 
         if (!geminiResponse?.ok) {
+          console.warn("Primary Gemini unavailable; trying backup model.");
           const fallbackResponse = await fetch(
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
             {
@@ -2180,12 +2233,12 @@ const payload = hasPdfAttachment
           if (!fallbackResponse.ok) {
             const fallbackErrorText = await fallbackResponse.text();
             throw new Error(
-              `Gemini fallback API error (${fallbackResponse.status}): ${fallbackErrorText.slice(0, 500)}`
+              "Gemini fallback API error (" + fallbackResponse.status + "): " + fallbackErrorText.slice(0, 500)
             );
           }
 
           geminiResponse = fallbackResponse;
-          console.warn("Gemini fallback model gemini-3.5-flash-lite selected");
+          console.warn("Gemini backup model selected.");
         }
 
         if (!geminiResponse.body) {
@@ -2299,8 +2352,8 @@ const payload = hasPdfAttachment
           throw new Error("Gemini returned an empty response.");
         }
 
-        collectedText = sanitizeAnswerSourceLinks(collectedText, webSearchResults);
 
+        collectedText = sanitizeAnswerSourceLinks(collectedText, webSearchResults);
         res.write(`data: ${JSON.stringify({ text: collectedText, replace: true })}\n\n`);
         res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
         return res.end();

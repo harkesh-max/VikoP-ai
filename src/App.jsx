@@ -1783,7 +1783,7 @@ Help with business strategy, marketing, sales, customer support, emails, proposa
 Give practical, actionable answers.
 When useful, structure answers with clear steps, tables, checklists or templates.
 For international users, use clear professional English when the user writes in English.
-Do not pretend to be a lawyer, accountant or financial adviser; clearly mention when professional advice is needed.` 
+Do not add generic legal, accounting, tax or financial disclaimers to ordinary business answers. Only mention professional advice when the user asks for high-stakes legal, tax, accounting or financial guidance, and keep the caution brief and relevant.`
         : "";
 
     const aiMessage = modeInstruction
